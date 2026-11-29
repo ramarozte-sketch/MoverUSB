@@ -110,9 +110,20 @@ object Adb {
     var mode: String? = null
         private set
 
+    @Volatile
+    private var appCtx: Context? = null
+
     private fun manager(ctx: Context): Manager = synchronized(lock) {
+        appCtx = ctx.applicationContext
         mgr ?: Manager(ctx.applicationContext).also { mgr = it }
     }
+
+    /** Verifica se a ligação ainda responde (pode ficar "pendurada" depois de comandos longos). */
+    private fun alive(m: Manager): Boolean = try {
+        m.openStream("shell:echo ok").use { st ->
+            st.openInputStream().use { it.readBytes() }.toString(Charsets.UTF_8).trim() == "ok"
+        }
+    } catch (_: Exception) { false }
 
     val isConnected: Boolean
         get() = try { mgr?.isConnected == true } catch (_: Exception) { false }
@@ -132,8 +143,9 @@ object Adb {
     /** Bloqueia (até 90 s) enquanto o utilizador aceita o pedido de depuração. */
     fun connect(ctx: Context): String {
         val m = manager(ctx)
-        if (m.isConnected) return host ?: "?"
+        if (m.isConnected && alive(m)) return host ?: "?"
         try { m.disconnect() } catch (_: Exception) { }
+        host = null; mode = null
 
         // 1) ADB clássico na porta 5555 (TVs, ou telemóvel depois de "adb tcpip 5555")
         for (h in (listOf("127.0.0.1") + localIpv4()).distinct()) {
@@ -216,17 +228,32 @@ object Adb {
         private set
 
     fun shell(cmd: String): String {
-        val m = mgr ?: throw IOException("ADB desligado")
         synchronized(this) { activeOps++ }
+        try {
+            return try {
+                runShell(cmd)
+            } catch (e: Exception) {
+                // Ligação caída ("Stream closed"): volta a ligar uma vez e repete
+                val ctx = appCtx
+                if (ctx == null || userDisconnected) throw e
+                try { mgr?.disconnect() } catch (_: Exception) { }
+                host = null; mode = null
+                try { connect(ctx) } catch (_: Exception) { throw IOException("Erro no ADB: ${e.message}", e) }
+                runShell(cmd)
+            }
+        } finally {
+            synchronized(this) { activeOps-- }
+        }
+    }
+
+    private fun runShell(cmd: String): String {
+        val m = mgr ?: throw IOException("ADB desligado")
         try {
             m.openStream("shell:$cmd").use { stream ->
                 return stream.openInputStream().use { it.readBytes() }.toString(Charsets.UTF_8).trim()
             }
         } catch (e: Exception) {
-            if (!m.isConnected) { host = null; mode = null }
             throw IOException("Erro no ADB: ${e.message}", e)
-        } finally {
-            synchronized(this) { activeOps-- }
         }
     }
 

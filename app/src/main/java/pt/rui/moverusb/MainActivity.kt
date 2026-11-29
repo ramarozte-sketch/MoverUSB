@@ -574,24 +574,39 @@ class MainActivity : Activity() {
 
     private fun doPartition(disk: String) {
         busy = true
-        status("A formatar a pen… pode demorar alguns minutos. Não a desligue.")
+        status("A formatar a pen… pode demorar vários minutos. Não a desligue.")
         scope.launch {
-            val (out, log, vol) = withContext(Dispatchers.IO) {
-                try { Adb.shell("logcat -c") } catch (_: Exception) { }
-                val o = try { Adb.shell("sm partition $disk private") } catch (e: Exception) { "Erro: ${e.message}" }
-                Thread.sleep(3000)
-                val v = try { Adb.shell("sm list-volumes private") } catch (_: Exception) { "" }
-                val l = try {
-                    Adb.shell("logcat -d -v brief -s vold:* StorageManagerService:* StorageManager:*")
-                        .lines().filter { it.isNotBlank() }.takeLast(40).joinToString("\n")
-                } catch (_: Exception) { "" }
-                Triple(o, l, v)
+            val log = "/data/local/tmp/moverusb_part.log"
+            fun sh(c: String) = try { Adb.shell(c) } catch (e: Exception) { "Erro: ${e.message}" }
+            // Corre em segundo plano na TV: a ligação ADB não fica presa durante minutos
+            withContext(Dispatchers.IO) {
+                sh("logcat -c")
+                sh("rm -f $log")
+                sh("nohup sh -c 'sm partition $disk private; echo EXIT:\$?' > $log 2>&1 &")
+            }
+            var ok = false
+            var finished = false
+            val start = System.currentTimeMillis()
+            var afterExit = 0
+            while (!finished && System.currentTimeMillis() - start < 20 * 60_000L) {
+                kotlinx.coroutines.delay(4000)
+                val secs = (System.currentTimeMillis() - start) / 1000
+                status("A formatar a pen… ${secs / 60} min ${secs % 60} s. Não a desligue.")
+                val (vol, exited) = withContext(Dispatchers.IO) {
+                    sh("sm list-volumes private") to sh("cat $log").contains("EXIT:")
+                }
+                ok = vol.lines().any {
+                    val p = it.trim().split(Regex("\\s+"))
+                    p.size >= 3 && p[0].startsWith("private:") && p[1] == "mounted" && p[2] != "null"
+                }
+                if (ok) finished = true
+                else if (exited) { afterExit++; if (afterExit >= 3) finished = true }
+            }
+            val (out, logcat) = withContext(Dispatchers.IO) {
+                sh("cat $log") to sh("logcat -d -v brief -s vold:* StorageManagerService:* StorageManager:*")
+                    .lines().filter { it.isNotBlank() }.takeLast(40).joinToString("\n")
             }
             busy = false
-            val ok = vol.lines().any {
-                val p = it.trim().split(Regex("\\s+"))
-                p.size >= 3 && p[0].startsWith("private:") && p[1] == "mounted" && p[2] != "null"
-            }
             detectUsb()
             if (ok) {
                 status("Pen formatada ✓ Já pode mover apps para ela.")
@@ -601,12 +616,12 @@ class MainActivity : Activity() {
                     .setPositiveButton("OK", null)
                     .show()
             } else {
-                status("A formatação falhou. Veja o motivo no diagnóstico.")
-                val reason = explainPartition(out + "\n" + log)
+                status("A formatação falhou. Veja o motivo no ecrã.")
+                val reason = explainPartition(out + "\n" + logcat)
                 val pad = (16 * resources.displayMetrics.density).toInt()
                 val tv = TextView(this@MainActivity).apply {
                     text = reason + "\n\nResposta do sistema:\n" + out.ifBlank { "(sem resposta)" } +
-                        "\n\nRegisto (vold):\n" + log.ifBlank { "(vazio)" }
+                        "\n\nRegisto (vold):\n" + logcat.ifBlank { "(vazio)" }
                     setTextColor(getColor(R.color.text)); textSize = 13f
                     setPadding(pad, pad, pad, pad)
                 }
