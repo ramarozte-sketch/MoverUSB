@@ -372,6 +372,17 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Lança um comando em segundo plano na TV sem ficar à espera que termine. */
+    private suspend fun launchBackground(cmd: String): Boolean {
+        val r = kotlinx.coroutines.withTimeoutOrNull(6_000) {
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                try { Adb.shell(cmd); true } catch (_: Exception) { false }
+            }
+        }
+        // null = passou o tempo limite: o comando já está a correr na TV
+        return r ?: true
+    }
+
     /** Espaço livre (bytes) no destino: pen (via df no ADB) ou memória interna. */
     private fun freeBytes(toUsb: Boolean): Long? {
         if (!toUsb) return StatFs(Environment.getDataDirectory().path).availableBytes
@@ -394,17 +405,16 @@ class MainActivity : Activity() {
         }
         // Fecha a app por completo antes de a mover (serviços, VPN, processos em segundo plano)
         status("A fechar ${app.label} antes de a mover (${index + 1}/$count)…")
-        withContext(Dispatchers.IO) {
-            try { Adb.shell("am force-stop ${app.pkg}") } catch (_: Exception) { }
+        kotlinx.coroutines.withTimeoutOrNull(15_000) {
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                try { Adb.shell("am force-stop ${app.pkg}") } catch (_: Exception) { }
+            }
         }
         kotlinx.coroutines.delay(800)
-        val started = withContext(Dispatchers.IO) {
-            try {
-                Adb.shell(
-                    "nohup sh -c 'am force-stop ${app.pkg}; pm move-package ${app.pkg} $dest; echo EXIT:\$?' > $log 2>&1 &"
-                ); true
-            } catch (_: Exception) { false }
-        }
+        // Arranca em segundo plano (stdin desligado, para o ADB não ficar à espera do fim da mudança)
+        val started = launchBackground(
+            "nohup sh -c 'am force-stop ${app.pkg}; pm move-package ${app.pkg} $dest; echo EXIT:\$?' </dev/null > $log 2>&1 &"
+        )
         if (!started) return "Erro: não foi possível iniciar a mudança"
         val t0 = System.currentTimeMillis()
         var out = ""
@@ -671,8 +681,8 @@ class MainActivity : Activity() {
             withContext(Dispatchers.IO) {
                 sh("logcat -c")
                 sh("rm -f $log")
-                sh("nohup sh -c 'sm partition $disk private; echo EXIT:\$?' > $log 2>&1 &")
             }
+            launchBackground("nohup sh -c 'sm partition $disk private; echo EXIT:\$?' </dev/null > $log 2>&1 &")
             var ok = false
             var finished = false
             val start = System.currentTimeMillis()
