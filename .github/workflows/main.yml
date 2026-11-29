@@ -9,7 +9,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout do código
+        uses: actions/checkout@v4
 
       # Se enviares so o ChatLocal.zip, e descomprimido aqui
       - name: Descomprimir ZIP (se existir)
@@ -19,22 +20,46 @@ jobs:
             if [ -d MoverUSB ] && [ ! -f settings.gradle.kts ]; then cp -r MoverUSB/. . ; fi
           fi
 
-      - uses: actions/setup-java@v4
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
 
-      - name: Compilar
-        run: gradle assembleRelease --no-daemon --stacktrace
+      - name: Dar permissão de execução ao gradlew
+        run: chmod +x gradlew || true
+
+      - name: Compilar APK (Release)
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        # Se o projeto não tiver gradlew, use o comando abaixo em vez do acima:
+        # run: gradle assembleRelease --no-daemon --stacktrace
+
+      # --- ETAPA OPCIONAL: Apenas se a assinatura do Release falhar ---
+      # Se o erro for "Keystore file not found", podes usar o Debug para testar:
+      # - name: Compilar APK (Debug)
+      #   run: ./gradlew assembleDebug --no-daemon --stacktrace
+      # E depois mudar o caminho no "Renomear APK" para app/build/outputs/apk/debug/app-debug.apk
 
       - name: Renomear APK
-        run: cp app/build/outputs/apk/release/app-release.apk MoverUSB.apk
+        run: |
+          # Garante que o arquivo existe antes de tentar copiar
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk MoverUSB.apk
+          elif [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk MoverUSB.apk
+          else
+            echo "Erro: Arquivo APK não encontrado!"
+            exit 1
+          fi
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload do APK
+        uses: actions/upload-artifact@v4
         with:
           name: MoverUSB-apk
           path: MoverUSB.apk
+          if-no-files-found: error
