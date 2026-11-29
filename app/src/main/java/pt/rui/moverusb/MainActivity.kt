@@ -48,6 +48,8 @@ class MainActivity : Activity() {
     private lateinit var btnToInternal: Button
     private lateinit var list: RecyclerView
     private lateinit var pbMove: android.widget.ProgressBar
+    private lateinit var btnStop: Button
+    @Volatile private var cancelMove = false
 
     private var allApps: List<AppItem> = emptyList()
     private val selected = linkedSetOf<String>()
@@ -73,6 +75,14 @@ class MainActivity : Activity() {
         btnToInternal = findViewById(R.id.btnToInternal)
         list = findViewById(R.id.list)
         pbMove = findViewById(R.id.pbMove)
+        btnStop = findViewById(R.id.btnStop)
+        btnStop.setOnClickListener {
+            if (!cancelMove) {
+                cancelMove = true
+                btnStop.text = "A parar depois da app atual…"
+                btnStop.isEnabled = false
+            }
+        }
 
         adapter = AppAdapter(onClick = ::toggle, onLongClick = ::showAppOptions)
         list.layoutManager = LinearLayoutManager(this)
@@ -324,9 +334,16 @@ class MainActivity : Activity() {
             val fail = mutableListOf<String>()
             val grandTotal = targets.sumOf { it.sizeBytes }.coerceAtLeast(1)
             var grandDone = 0L
+            val skipped = mutableListOf<String>()
+            cancelMove = false
             pbMove.progress = 0
             pbMove.visibility = View.VISIBLE
+            btnStop.text = "■ Parar depois desta app"
+            btnStop.isEnabled = true
+            btnStop.visibility = View.VISIBLE
+            btnStop.requestFocus()
             targets.forEachIndexed { i, app ->
+                if (cancelMove) { skipped.add(app.label); return@forEachIndexed }
                 val out = moveWithProgress(app, dest, toUsb, i, targets.size, grandDone, grandTotal)
                 grandDone += app.sizeBytes
                 if (out.contains("Success")) ok.add(app.label)
@@ -334,11 +351,16 @@ class MainActivity : Activity() {
             }
             pbMove.progress = 1000
             pbMove.visibility = View.GONE
+            btnStop.visibility = View.GONE
+            btnConnect.requestFocus()
             busy = false
             selected.clear()
             updateStatusCard()
             reloadApps {
-                status("Concluído: ${ok.size} movida(s), ${fail.size} com erro.")
+                status(
+                    "Concluído: ${ok.size} movida(s), ${fail.size} com erro" +
+                        if (skipped.isNotEmpty()) ", ${skipped.size} não movida(s) por ter parado." else "."
+                )
                 if (fail.isNotEmpty()) {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Algumas apps não foram movidas")
@@ -394,7 +416,8 @@ class MainActivity : Activity() {
                     (if (speed > 0) " · ${String.format("%.1f", speed / 1048576)} MB/s" else "") +
                     (if (eta >= 0) " · faltam ${eta / 60} min ${eta % 60} s" else "") +
                     (if (count > 1) "\nTotal: ${formatSize(grandDone + copied)} de ${formatSize(grandTotal)}" else "") +
-                    "\nNão desligue a pen."
+                    (if (cancelMove) "\nVai parar quando esta app terminar (não é seguro interromper a meio)."
+                    else "\nNão desligue a pen.")
             )
             if ("EXIT:" in out) break
         }

@@ -93,6 +93,10 @@
             android:progressTint="@color/accent"
             android:visibility="gone" />
 
+        <Button android:id="@+id/btnStop" style="@style/Btn"
+            android:text="■ Parar depois desta app"
+            android:visibility="gone" />
+
         <TextView android:id="@+id/tvStatus"
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
