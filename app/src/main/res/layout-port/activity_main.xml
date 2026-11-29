@@ -48,6 +48,7 @@
             android:orientation="horizontal">
             <Button android:id="@+id/btnConnect" style="@style/BtnChip" android:text="Ligar ao ADB" />
             <Button android:id="@+id/btnFilter" style="@style/BtnChip" />
+            <Button android:id="@+id/btnOptimize" style="@style/BtnChip" android:text="⚡ Otimizar" />
             <Button android:id="@+id/btnSelectAll" style="@style/BtnChip" android:text="Selecionar todas" />
             <Button android:id="@+id/btnPrepare" style="@style/BtnChip" android:text="Preparar pen USB" />
             <Button android:id="@+id/btnHelp" style="@style/BtnChip" android:text="Ajuda" />

@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fitsSystemWindows="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="@dimen/page_pad"
+        android:paddingEnd="@dimen/page_pad"
+        android:paddingTop="24dp"
+        android:paddingBottom="24dp">
+
+        <TextView
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Otimizar desempenho"
+            android:textColor="@color/text" android:textSize="28sp" android:textStyle="bold" />
+
+        <TextView android:id="@+id/tvOptAdb"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" android:textSize="15sp" />
+
+        <Button android:id="@+id/btnAll" style="@style/Btn"
+            android:layout_marginTop="16dp"
+            android:text="⚡ Otimização completa (RAM + cache + animações)"
+            android:textStyle="bold" />
+
+        <TextView android:id="@+id/tvOptStatus"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/card_bg"
+            android:padding="14dp"
+            android:textColor="@color/text" android:textSize="16sp" />
+
+        <!-- RAM -->
+        <LinearLayout
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical" android:padding="16dp">
+            <TextView android:id="@+id/tvRam"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textColor="@color/text" android:textSize="17sp" />
+            <ProgressBar android:id="@+id/pbRam"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent" android:layout_height="12dp"
+                android:layout_marginTop="10dp"
+                android:progressTint="@color/accent" />
+            <Button android:id="@+id/btnFreeRam" style="@style/Btn" android:text="Libertar RAM" />
+        </LinearLayout>
+
+        <!-- Armazenamento -->
+        <LinearLayout
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical" android:padding="16dp">
+            <TextView android:id="@+id/tvStorage"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textColor="@color/text" android:textSize="17sp" />
+            <TextView android:id="@+id/tvCache"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textColor="@color/muted" android:textSize="15sp" />
+            <Button android:id="@+id/btnClearCache" style="@style/Btn" android:text="Limpar cache de todas as apps" />
+        </LinearLayout>
+
+        <!-- Animações -->
+        <LinearLayout
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical" android:padding="16dp">
+            <TextView android:id="@+id/tvAnim"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textColor="@color/text" android:textSize="17sp" />
+            <Button android:id="@+id/btnAnim" style="@style/Btn" />
+        </LinearLayout>
+
+        <TextView android:id="@+id/tvRunningTitle"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:textColor="@color/text" android:textSize="19sp" android:textStyle="bold" />
+        <TextView
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="Escolha uma app para a fechar e libertar a RAM que ocupa."
+            android:textColor="@color/muted" android:textSize="14sp" />
+        <LinearLayout android:id="@+id/runningList"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </LinearLayout>
+</ScrollView>

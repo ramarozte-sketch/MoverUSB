@@ -89,6 +89,9 @@ class MainActivity : Activity() {
         btnToInternal.setOnClickListener { moveSelected(toUsb = false) }
         findViewById<Button>(R.id.btnPrepare).setOnClickListener { prepareUsb() }
         findViewById<Button>(R.id.btnHelp).setOnClickListener { showHelp() }
+        findViewById<Button>(R.id.btnOptimize).setOnClickListener {
+            startActivity(Intent(this, OptimizeActivity::class.java))
+        }
 
         updateStatusCard()
         status("A carregar a lista de apps…")
