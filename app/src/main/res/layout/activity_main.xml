@@ -53,7 +53,7 @@
             <Button android:id="@+id/btnToUsb" style="@style/Btn" />
             <Button android:id="@+id/btnToInternal" style="@style/Btn" />
             <Button android:id="@+id/btnOptimize" style="@style/Btn" android:text="⚡ Otimizar RAM e espaço" />
-            <Button android:id="@+id/btnPrepare" style="@style/Btn" android:text="Preparar pen USB" />
+            <Button android:id="@+id/btnPrepare" style="@style/Btn" android:text="Preparar / diagnosticar pen USB" />
             <Button android:id="@+id/btnHelp" style="@style/Btn" android:text="Como funciona" />
         </LinearLayout>
     </ScrollView>

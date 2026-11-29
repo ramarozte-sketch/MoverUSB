@@ -476,76 +476,165 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("Preparar pen USB")
                 .setMessage(
-                    "Pode fazê-lo nas Definições da TV: Definições › Preferências do dispositivo › Armazenamento › " +
-                        "(a sua pen) › \"Apagar e formatar como armazenamento do dispositivo\".\n\n" +
-                        "Ou ligue o ADB e a app faz isso por si."
+                    "Pode fazê-lo nas Definições: Armazenamento › (a sua pen) › " +
+                        "\"Apagar e formatar como armazenamento do dispositivo\".\n\n" +
+                        "Ou ligue o ADB: a app faz o diagnóstico da pen e formata-a por si."
                 )
-                .setPositiveButton("Abrir Armazenamento") { _, _ ->
-                    try { startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }
-                    catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
-                }
+                .setPositiveButton("Abrir Armazenamento") { _, _ -> openStorageSettings() }
                 .setNeutralButton("Ligar ADB") { _, _ -> connectAdb(true) }
                 .setNegativeButton("Cancelar", null)
                 .show()
             return
         }
-        if (usb?.uuid != null && usb?.state == "mounted") {
-            AlertDialog.Builder(this)
-                .setTitle("A pen já está pronta")
-                .setMessage("A pen USB já está formatada como armazenamento interno. Pode mover apps para ela.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-
         busy = true
-        status("A procurar a pen USB…")
+        status("A analisar a pen…")
         scope.launch {
-            val disks = withContext(Dispatchers.IO) {
-                fun list() = try {
-                    Adb.shell("sm list-disks adoptable").lines().map { it.trim() }.filter { it.startsWith("disk:") }
-                } catch (_: Exception) { emptyList() }
-                var d = list()
-                if (d.isEmpty()) {
-                    try { Adb.shell("sm set-force-adoptable on") } catch (_: Exception) { }
-                    d = list()
-                }
-                d
-            }
+            val d = withContext(Dispatchers.IO) { diagnose() }
             busy = false
-            if (disks.isEmpty()) {
-                status("Não encontrei nenhuma pen USB ou cartão SD compatível. Confirme que está ligado ao aparelho.")
-                return@launch
-            }
-            val disk = disks.first()
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Formatar a pen USB?")
-                .setMessage(
-                    "ATENÇÃO: isto APAGA tudo o que está na pen ($disk).\n\n" +
-                        "Depois de formatada, a pen fica encriptada e só funciona nesta TV, e tem de ficar sempre ligada: " +
-                        "as apps que estiverem nela não abrem sem a pen.\n\n" +
-                        "Use de preferência uma pen USB 3.0 rápida (ou um disco SSD)."
-                )
-                .setPositiveButton("Apagar e formatar") { _, _ -> doPartition(disk) }
-                .setNegativeButton("Cancelar", null)
-                .show()
+            detectUsb()
+            showDiagnosis(d)
         }
+    }
+
+    private data class Diagnosis(
+        val disks: List<String>,
+        val adoptable: List<String>,
+        val volumes: List<String>,
+        val raw: String,
+    )
+
+    private fun diagnose(): Diagnosis {
+        fun sh(c: String) = try { Adb.shell(c) } catch (e: Exception) { "Erro: ${e.message}" }
+        val disksOut = sh("sm list-disks")
+        val adoptOut = sh("sm list-disks adoptable")
+        val volsOut = sh("sm list-volumes all")
+        val disks = disksOut.lines().map { it.trim() }.filter { it.startsWith("disk:") }
+        val adopt = adoptOut.lines().map { it.trim() }.filter { it.startsWith("disk:") }
+        val vols = volsOut.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("emulated") }
+        val raw = "sm list-disks:\n${disksOut.ifBlank { "(vazio)" }}\n\n" +
+            "sm list-disks adoptable:\n${adoptOut.ifBlank { "(vazio)" }}\n\n" +
+            "sm list-volumes all:\n${volsOut.ifBlank { "(vazio)" }}"
+        return Diagnosis(disks, adopt, vols, raw)
+    }
+
+    private fun showDiagnosis(d: Diagnosis) {
+        val u = usb
+        val summary = when {
+            u?.uuid != null && u.state == "mounted" ->
+                "✅ A pen já está formatada como armazenamento do dispositivo e pronta. Pode mover apps."
+            d.disks.isEmpty() ->
+                "❌ O Android não vê nenhuma pen. Confirme que está bem ligada (tire e volte a pôr) e experimente outra porta USB."
+            d.volumes.any { it.startsWith("private:") && !it.contains(" mounted ") } ->
+                "⚠ Há uma pen formatada como armazenamento do dispositivo, mas não está montada " +
+                    "(pode estar danificada ou a formatação ficou a meio). Formate de novo."
+            d.adoptable.isEmpty() ->
+                "⚠ O Android vê a pen (${d.disks.joinToString()}), mas não a marca como compatível. " +
+                    "A app pode tentar formatá-la na mesma."
+            else ->
+                "ℹ A pen (${d.disks.first()}) está como armazenamento amovível. É preciso formatá-la como armazenamento do dispositivo."
+        }
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            text = summary + "\n\nDetalhes técnicos:\n" + d.raw
+            setTextColor(getColor(R.color.text))
+            textSize = 14f
+            setPadding(pad, pad, pad, pad)
+            setTextIsSelectable(false)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(tv); isFocusable = true }
+        val b = AlertDialog.Builder(this)
+            .setTitle("Diagnóstico da pen")
+            .setView(scroll)
+            .setNegativeButton("Fechar", null)
+            .setNeutralButton("Abrir Armazenamento") { _, _ -> openStorageSettings() }
+        val disk = (d.adoptable + d.disks).firstOrNull()
+        if (disk != null && !(u?.uuid != null && u.state == "mounted")) {
+            b.setPositiveButton("Formatar pela app") { _, _ -> confirmPartition(disk) }
+        }
+        b.show()
+    }
+
+    private fun confirmPartition(disk: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Formatar a pen?")
+            .setMessage(
+                "ATENÇÃO: isto APAGA tudo o que está na pen ($disk).\n\n" +
+                    "Depois de formatada, a pen fica encriptada e só funciona neste aparelho, e tem de ficar sempre ligada: " +
+                    "as apps que estiverem nela não abrem sem a pen.\n\nPode demorar vários minutos."
+            )
+            .setPositiveButton("Apagar e formatar") { _, _ -> doPartition(disk) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun openStorageSettings() {
+        try { startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }
+        catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
     }
 
     private fun doPartition(disk: String) {
         busy = true
         status("A formatar a pen… pode demorar alguns minutos. Não a desligue.")
         scope.launch {
-            val out = withContext(Dispatchers.IO) {
-                try { Adb.shell("sm partition $disk private") } catch (e: Exception) { "Erro: ${e.message}" }
+            val (out, log, vol) = withContext(Dispatchers.IO) {
+                try { Adb.shell("logcat -c") } catch (_: Exception) { }
+                val o = try { Adb.shell("sm partition $disk private") } catch (e: Exception) { "Erro: ${e.message}" }
+                Thread.sleep(3000)
+                val v = try { Adb.shell("sm list-volumes private") } catch (_: Exception) { "" }
+                val l = try {
+                    Adb.shell("logcat -d -v brief -s vold:* StorageManagerService:* StorageManager:*")
+                        .lines().filter { it.isNotBlank() }.takeLast(40).joinToString("\n")
+                } catch (_: Exception) { "" }
+                Triple(o, l, v)
             }
             busy = false
-            if (out.isNotBlank() && ("Error" in out || "Erro" in out || "Exception" in out)) {
-                status("A formatação falhou: ${out.lines().last()}")
-            } else {
-                status("Pen formatada. A verificar…")
+            val ok = vol.lines().any {
+                val p = it.trim().split(Regex("\\s+"))
+                p.size >= 3 && p[0].startsWith("private:") && p[1] == "mounted" && p[2] != "null"
             }
             detectUsb()
+            if (ok) {
+                status("Pen formatada ✓ Já pode mover apps para ela.")
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Pen pronta ✓")
+                    .setMessage("A pen foi formatada como armazenamento do dispositivo. Selecione as apps e escolha \"Mover para a pen\".")
+                    .setPositiveButton("OK", null)
+                    .show()
+            } else {
+                status("A formatação falhou. Veja o motivo no diagnóstico.")
+                val reason = explainPartition(out + "\n" + log)
+                val pad = (16 * resources.displayMetrics.density).toInt()
+                val tv = TextView(this@MainActivity).apply {
+                    text = reason + "\n\nResposta do sistema:\n" + out.ifBlank { "(sem resposta)" } +
+                        "\n\nRegisto (vold):\n" + log.ifBlank { "(vazio)" }
+                    setTextColor(getColor(R.color.text)); textSize = 13f
+                    setPadding(pad, pad, pad, pad)
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("A formatação falhou")
+                    .setView(android.widget.ScrollView(this@MainActivity).apply { addView(tv); isFocusable = true })
+                    .setPositiveButton("Tentar de novo") { _, _ -> doPartition(disk) }
+                    .setNegativeButton("Fechar", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun explainPartition(text: String): String {
+        val t = text.lowercase()
+        return when {
+            "benchmark" in t || "too slow" in t || "slow" in t ->
+                "A pen é demasiado lenta para o Android a aceitar como armazenamento do dispositivo. Use uma pen USB 3.0 de marca ou um SSD."
+            "i/o error" in t || "eio" in t || "input/output" in t || "read-only" in t ->
+                "Erros de leitura/escrita: a pen parece danificada ou é de capacidade falsa. Experimente outra pen."
+            "no space" in t || "too small" in t ->
+                "A pen é pequena demais."
+            "timeout" in t || "timed out" in t ->
+                "A pen demorou demasiado a responder (pode ser falta de energia na porta USB ou pen lenta). Experimente outra porta ou outra pen."
+            "ejected" in t || "removed" in t || "bad_removal" in t || "unmountable" in t ->
+                "A pen desligou-se durante a formatação. Experimente outra porta USB (sem extensões/hubs) ou outra pen."
+            else ->
+                "Não consegui identificar o motivo exato. Envie uma foto deste ecrã."
         }
     }
 
