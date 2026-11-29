@@ -77,7 +77,7 @@ class MainActivity : Activity() {
         list.adapter = adapter
         list.itemAnimator = null
 
-        btnConnect.setOnClickListener { connectAdb(interactive = true) }
+        btnConnect.setOnClickListener { if (Adb.isConnected) showAdbMenu() else connectAdb(interactive = true) }
         btnFilter.setOnClickListener {
             filter = Filter.entries[(filter.ordinal + 1) % Filter.entries.size]
             selected.clear()
@@ -120,9 +120,10 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (!busy && allApps.isNotEmpty()) reloadApps()
         if (Adb.isConnected) {
             updateStatusCard()
-        } else if (prefs.getBoolean("adbAuthorized", false) && !busy) {
+        } else if (prefs.getBoolean("adbAuthorized", false) && !busy && !Adb.userDisconnected) {
             connectAdb(interactive = false)
         }
     }
@@ -130,7 +131,6 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         scope.cancel()
-        if (isFinishing) Thread { Adb.close() }.start()
     }
 
     // ---------- Lista ----------
@@ -186,6 +186,7 @@ class MainActivity : Activity() {
 
     private fun connectAdb(interactive: Boolean) {
         if (busy) return
+        if (interactive) Adb.userDisconnected = false
         busy = true
         btnConnect.isEnabled = false
         status(
@@ -209,7 +210,6 @@ class MainActivity : Activity() {
             btnConnect.isEnabled = true
             result.onSuccess {
                 prefs.edit().putBoolean("adbAuthorized", true).apply()
-                btnConnect.text = "ADB ligado ✓ (${Adb.mode})"
                 (getSystemService(android.app.NotificationManager::class.java)).cancel(42)
                 detectUsb()
             }.onFailure { e ->
@@ -240,6 +240,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatusCard() {
+        btnConnect.text = if (Adb.isConnected) "ADB ligado ✓ (${Adb.mode}) · opções" else "Ligar ao ADB"
         tvAdb.text = if (Adb.isConnected) "● ADB: ligado (${Adb.host})" else "● ADB: desligado"
         tvAdb.setTextColor(getColor(if (Adb.isConnected) R.color.ok else R.color.bad))
 
@@ -364,6 +365,7 @@ class MainActivity : Activity() {
             selected.clear(); selected.add(app.pkg); moveSelected(false)
         }
         opts += "Abrir definições da app" to { openAppSettings(app.pkg) }
+        opts += "Desinstalar" to { uninstall(app) }
         AlertDialog.Builder(this)
             .setTitle("${app.label} · ${formatSize(app.sizeBytes)}")
             .setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }
@@ -377,6 +379,93 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             status("Não foi possível abrir as definições desta app.")
         }
+    }
+
+    // ---------- Menu do ADB ----------
+
+    private fun showAdbMenu() {
+        if (busy) return
+        val autoOff = prefs.getBoolean("autoOff", true)
+        val opts = listOf(
+            "Desligar ADB agora",
+            "Desativar a depuração no aparelho (mais seguro)",
+            "Desligar ao sair da app: " + if (autoOff) "SIM (tocar para desativar)" else "NÃO (tocar para ativar)",
+            "Religar",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("ADB ligado (${Adb.mode ?: ""})")
+            .setItems(opts.toTypedArray()) { _, i ->
+                when (i) {
+                    0 -> disconnectAdb()
+                    1 -> confirmDisableDebugging()
+                    2 -> {
+                        prefs.edit().putBoolean("autoOff", !autoOff).apply()
+                        status(if (!autoOff) "O ADB vai desligar-se 30 s depois de sair da app." else "O ADB fica ligado enquanto a app estiver aberta em segundo plano.")
+                    }
+                    3 -> { scope.launch { withContext(Dispatchers.IO) { Adb.close() }; connectAdb(interactive = true) } }
+                }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun disconnectAdb() {
+        scope.launch {
+            withContext(Dispatchers.IO) { Adb.close() }
+            Adb.userDisconnected = true
+            usb = null
+            btnConnect.text = "Ligar ao ADB"
+            updateStatusCard()
+            status("ADB desligado. A depuração continua ativa no aparelho; volte a ligar quando quiser.")
+        }
+    }
+
+    private fun confirmDisableDebugging() {
+        AlertDialog.Builder(this)
+            .setTitle("Desativar a depuração?")
+            .setMessage(
+                "Desliga a \"Depuração USB\" e a \"Depuração sem fios\" nas Opções de programador. " +
+                    "É o mais seguro: com a depuração ligada, outros aparelhos da rede podem tentar ligar-se.\n\n" +
+                    "As apps já movidas continuam a funcionar. Para voltar a usar esta app, terá de reativar a depuração " +
+                    "(no telemóvel, a Depuração sem fios pode pedir novo emparelhamento)."
+            )
+            .setPositiveButton("Desativar") { _, _ ->
+                scope.launch {
+                    withContext(Dispatchers.IO) { Adb.disableDebugging() }
+                    Adb.userDisconnected = true
+                    prefs.edit().putBoolean("adbAuthorized", false).apply()
+                    usb = null
+                    btnConnect.text = "Ligar ao ADB"
+                    updateStatusCard()
+                    status("Depuração desativada ✓")
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun uninstall(app: AppItem) {
+        AlertDialog.Builder(this)
+            .setTitle("Desinstalar ${app.label}?")
+            .setMessage("Liberta ${formatSize(app.sizeBytes)}. A app e os seus dados são apagados.")
+            .setPositiveButton("Desinstalar") { _, _ ->
+                if (Adb.isConnected) {
+                    scope.launch {
+                        val out = withContext(Dispatchers.IO) {
+                            try { Adb.shell("pm uninstall ${app.pkg}") } catch (e: Exception) { e.message ?: "erro" }
+                        }
+                        status(if ("Success" in out) "${app.label} desinstalada ✓" else "Não foi possível desinstalar: $out")
+                        reloadApps()
+                    }
+                } else {
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivity(Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:${app.pkg}")))
+                    } catch (_: Exception) { openAppSettings(app.pkg) }
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     // ---------- Preparar pen ----------
@@ -484,7 +573,7 @@ class MainActivity : Activity() {
                     "4. Ligue a pen USB (ou cartão SD) e use \"Preparar pen USB\" (apaga a pen).\n\n" +
                     "5. Selecione as apps maiores e escolha \"Mover para a pen\".\n\n" +
                     "Dicas: deixe na memória interna o launcher, o teclado e apps com widgets ou que arrancam sozinhas. " +
-                    "A pen tem de ficar sempre ligada."
+                    "A pen tem de ficar sempre ligada.\n\nSegurança: o ADB desliga-se sozinho 30 s depois de sair da app. Quando já não precisar, toque em \"ADB ligado › opções\" e desative a depuração."
             )
             .setPositiveButton("Percebi", null)
             .show()

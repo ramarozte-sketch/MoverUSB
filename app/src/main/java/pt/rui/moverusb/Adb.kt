@@ -206,8 +206,18 @@ object Adb {
         }
     }
 
+    /** O utilizador desligou de propósito: não religar automaticamente nesta sessão. */
+    @Volatile
+    var userDisconnected = false
+
+    /** Número de comandos em curso (para não desligar a meio de uma mudança). */
+    @Volatile
+    var activeOps = 0
+        private set
+
     fun shell(cmd: String): String {
         val m = mgr ?: throw IOException("ADB desligado")
+        synchronized(this) { activeOps++ }
         try {
             m.openStream("shell:$cmd").use { stream ->
                 return stream.openInputStream().use { it.readBytes() }.toString(Charsets.UTF_8).trim()
@@ -215,7 +225,16 @@ object Adb {
         } catch (e: Exception) {
             if (!m.isConnected) { host = null; mode = null }
             throw IOException("Erro no ADB: ${e.message}", e)
+        } finally {
+            synchronized(this) { activeOps-- }
         }
+    }
+
+    /** Desliga a depuração USB e sem fios no aparelho (a ligação cai logo a seguir). */
+    fun disableDebugging() {
+        try { shell("settings put global adb_wifi_enabled 0") } catch (_: Exception) { }
+        try { shell("settings put global adb_enabled 0") } catch (_: Exception) { }
+        close()
     }
 
     fun close() {

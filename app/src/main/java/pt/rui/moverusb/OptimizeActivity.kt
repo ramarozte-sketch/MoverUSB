@@ -79,7 +79,9 @@ class OptimizeActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refresh()
-        if (!Adb.isConnected && getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("adbAuthorized", false)) {
+        if (!Adb.isConnected && !Adb.userDisconnected &&
+            getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("adbAuthorized", false)
+        ) {
             connectQuiet(interactive = false)
         }
     }
@@ -299,6 +301,7 @@ class OptimizeActivity : Activity() {
         busy = true
         status("A ligar ao ADB…")
         scope.launch {
+            if (interactive) Adb.userDisconnected = false
             val err = withContext(Dispatchers.IO) {
                 try { Adb.connect(applicationContext); null } catch (e: Exception) { e }
             }
