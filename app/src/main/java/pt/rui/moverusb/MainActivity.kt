@@ -21,6 +21,10 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : Activity() {
 
+    companion object {
+        const val EXTRA_CONNECT = "connect"
+    }
+
     private enum class Filter(val title: String) {
         INTERNAL("Apps na memória interna"),
         USB("Apps na pen USB"),
@@ -97,9 +101,21 @@ class MainActivity : Activity() {
         status("A carregar a lista de apps…")
         reloadApps()
 
-        if (!prefs.getBoolean("adbAuthorized", false)) showHelp()
+        if (intent.getBooleanExtra(EXTRA_CONNECT, false)) {
+            intent.removeExtra(EXTRA_CONNECT)
+            connectAdb(interactive = true)
+        } else if (!prefs.getBoolean("adbAuthorized", false)) showHelp()
 
         btnConnect.requestFocus()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_CONNECT, false)) {
+            intent.removeExtra(EXTRA_CONNECT)
+            connectAdb(interactive = true)
+        }
     }
 
     override fun onResume() {

@@ -79,6 +79,9 @@ class OptimizeActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        if (!Adb.isConnected && getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("adbAuthorized", false)) {
+            connectQuiet(interactive = false)
+        }
     }
 
     override fun onDestroy() {
@@ -90,7 +93,7 @@ class OptimizeActivity : Activity() {
 
     private fun refresh() {
         tvAdb.text = if (Adb.isConnected) "● ADB ligado — todas as otimizações disponíveis"
-        else "● ADB desligado — só é possível uma limpeza básica de RAM. Ligue o ADB no ecrã principal."
+        else "● ADB desligado — toque numa otimização para ligar"
         tvAdb.setTextColor(getColor(if (Adb.isConnected) R.color.ok else R.color.warn))
         updateRam()
         updateStorage()
@@ -157,27 +160,56 @@ class OptimizeActivity : Activity() {
         return set
     }
 
-    private fun userApps(): Map<String, String> {
+    /** Apps que podem ser fechadas: as instaladas pelo utilizador + as pré-instaladas que têm ícone (Chrome, YouTube…). */
+    private fun candidateApps(): Map<String, String> {
+        val pm = packageManager
+        val launchable = HashSet<String>()
+        listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER).forEach { cat ->
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(cat), 0)
+                .forEach { launchable.add(it.activityInfo.packageName) }
+        }
         @Suppress("DEPRECATION")
-        return packageManager.getInstalledApplications(0)
-            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
-            .associate { it.packageName to it.loadLabel(packageManager).toString() }
+        return pm.getInstalledApplications(0)
+            .filter { it.flags and ApplicationInfo.FLAG_PERSISTENT == 0 }
+            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 || it.packageName in launchable }
+            .filter { it.packageName != packageName }
+            .associate { it.packageName to it.loadLabel(pm).toString() }
     }
 
     private fun runningApps(): List<Running> {
         if (!Adb.isConnected) return emptyList()
-        val out = try { Adb.shell("ps -A -o RSS,NAME") } catch (_: Exception) { return emptyList() }
-        val apps = userApps()
+        val apps = candidateApps()
         val sums = HashMap<String, Long>()
-        out.lines().drop(1).forEach { line ->
-            val p = line.trim().split(Regex("\\s+"), limit = 2)
-            if (p.size < 2) return@forEach
-            val kb = p[0].toLongOrNull() ?: return@forEach
-            val pkg = p[1].substringBefore(':')
-            if (pkg in apps && pkg != packageName) sums[pkg] = (sums[pkg] ?: 0L) + kb
+        for (cmd in listOf("ps -A -o RSS,NAME", "ps -A")) {
+            val out = try { Adb.shell(cmd) } catch (_: Exception) { continue }
+            val lines = out.lines().filter { it.isNotBlank() }
+            if (lines.size < 2) continue
+            val header = lines[0].trim().split(Regex("\\s+"))
+            val rssIdx = header.indexOfFirst { it.equals("RSS", true) || it.equals("RES", true) }
+            if (rssIdx < 0) continue
+            for (line in lines.drop(1)) {
+                val p = line.trim().split(Regex("\\s+"))
+                if (p.size <= rssIdx) continue
+                val kb = parseKb(p[rssIdx]) ?: continue
+                val pkg = p.last().substringBefore(':')
+                if (pkg in apps) sums[pkg] = (sums[pkg] ?: 0L) + kb
+            }
+            if (sums.isNotEmpty()) break
         }
         return sums.map { Running(it.key, apps[it.key] ?: it.key, it.value) }
             .sortedByDescending { it.kb }
+    }
+
+    /** RSS em KB; aceita "123456", "120M", "1.2G". */
+    private fun parseKb(v: String): Long? {
+        v.toLongOrNull()?.let { return it }
+        val n = v.dropLast(1).toDoubleOrNull() ?: return null
+        return when (v.last().uppercaseChar()) {
+            'K' -> n.toLong()
+            'M' -> (n * 1024).toLong()
+            'G' -> (n * 1024 * 1024).toLong()
+            else -> null
+        }
     }
 
     private fun renderRunning() {
@@ -228,33 +260,68 @@ class OptimizeActivity : Activity() {
     }
 
     private suspend fun freeRam() {
+        if (!Adb.isConnected) {
+            needAdb("Desde o Android 14, uma app normal já não consegue fechar outras apps. Para libertar RAM é preciso o ADB.")
+            return
+        }
         val before = memInfo().availMem
         status("A libertar RAM…")
         val prot = protectedPkgs()
-        withContext(Dispatchers.IO) {
-            if (Adb.isConnected) {
-                try { Adb.shell("am kill-all") } catch (_: Exception) { }
-                runningApps().filter { it.pkg !in prot }.forEach {
-                    try { Adb.shell("am force-stop ${it.pkg}") } catch (_: Exception) { }
-                }
+        val (count, kb) = withContext(Dispatchers.IO) {
+            val targets = runningApps().filter { it.pkg !in prot }
+            try { Adb.shell("am kill-all") } catch (_: Exception) { }
+            // "am kill" termina os processos em segundo plano sem bloquear notificações e alarmes da app
+            targets.forEach { try { Adb.shell("am kill ${it.pkg}") } catch (_: Exception) { } }
+            targets.size to targets.sumOf { it.kb }
+        }
+        delay(2000)
+        val gained = memInfo().availMem - before
+        val after = withContext(Dispatchers.IO) { runningApps() }.filter { it.pkg !in prot }
+        status(
+            "RAM: fechados processos de $count app(s) (≈${formatSize(kb * 1024)}).\n" +
+                "Memória livre agora: ${formatSize(memInfo().availMem)}" +
+                (if (gained > 0) " (+${formatSize(gained)})" else "") +
+                (if (after.isNotEmpty()) "\n${after.size} app(s) reabriram sozinhas (serviços em primeiro plano, ex.: música)." else "")
+        )
+    }
+
+    private fun needAdb(msg: String) {
+        AlertDialog.Builder(this)
+            .setTitle("É preciso o ADB")
+            .setMessage(msg)
+            .setPositiveButton("Ligar ADB") { _, _ -> connectQuiet(interactive = true) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun connectQuiet(interactive: Boolean) {
+        if (Adb.isConnected || busy) return
+        busy = true
+        status("A ligar ao ADB…")
+        scope.launch {
+            val err = withContext(Dispatchers.IO) {
+                try { Adb.connect(applicationContext); null } catch (e: Exception) { e }
+            }
+            busy = false
+            if (err == null) {
+                status("ADB ligado ✓")
+                refresh()
+            } else if (interactive) {
+                // O emparelhamento é feito no ecrã principal
+                startActivity(
+                    Intent(this@OptimizeActivity, MainActivity::class.java)
+                        .putExtra(MainActivity.EXTRA_CONNECT, true)
+                )
+                finish()
             } else {
-                // Sem ADB: só processos em segundo plano das apps instaladas
-                userApps().keys.filter { it !in prot }.forEach {
-                    try { am.killBackgroundProcesses(it) } catch (_: Exception) { }
-                }
+                status("ADB desligado. Toque em \"Libertar RAM\" para ligar.")
             }
         }
-        delay(1500)
-        val gained = memInfo().availMem - before
-        status(
-            if (gained > 0) "RAM libertada: ${formatSize(gained)}."
-            else "Concluído. O Android já estava a gerir bem a memória (nada significativo para libertar)."
-        )
     }
 
     private suspend fun clearCache() {
         if (!Adb.isConnected) {
-            status("Limpar a cache de todas as apps precisa do ADB ligado.")
+            needAdb("Limpar a cache de todas as apps precisa do ADB.")
             return
         }
         val before = StatFs(Environment.getDataDirectory().path).availableBytes
@@ -268,7 +335,7 @@ class OptimizeActivity : Activity() {
 
     private suspend fun toggleAnim() {
         if (!Adb.isConnected) {
-            status("Alterar as animações precisa do ADB ligado.")
+            needAdb("Alterar as animações precisa do ADB.")
             return
         }
         val v = if (animFast) "1.0" else "0.5"
@@ -281,6 +348,10 @@ class OptimizeActivity : Activity() {
     }
 
     private fun optimizeAll() {
+        if (!Adb.isConnected) {
+            needAdb("A otimização precisa do ADB (no telemóvel: Depuração sem fios; na TV: Depuração USB).")
+            return
+        }
         job {
             freeRam()
             val ramMsg = tvStatus.text.toString()
@@ -298,7 +369,7 @@ class OptimizeActivity : Activity() {
             .setTitle("Fechar ${r.label}?")
             .setMessage(
                 "Usa ${formatSize(r.kb * 1024)} de RAM. A app é fechada por completo e volta a abrir normalmente " +
-                    "quando a escolher. Se estiver a tocar música ou vídeo, isso para."
+                    "quando a escolher. Até a voltar a abrir, não recebe notificações. Se estiver a tocar música ou vídeo, isso para."
             )
             .setPositiveButton("Fechar app") { _, _ ->
                 job {
