@@ -14,9 +14,18 @@ jobs:
 
       - name: Descomprimir ZIP (se existir)
         run: |
+          echo "--- Arquivos na raiz antes da extração ---"
+          ls -la
           if [ -f MoverUSB.zip ]; then
+            echo "--- Extraindo MoverUSB.zip ---"
             unzip -o MoverUSB.zip -d .
-            if [ -d MoverUSB ] && [ ! -f settings.gradle.kts ]; then cp -r MoverUSB/. . ; fi
+            echo "--- Arquivos na raiz após extração ---"
+            ls -la
+            # Tenta encontrar o settings.gradle.kts em qualquer subpasta
+            echo "--- Procurando settings.gradle.kts ---"
+            find . -name "settings.gradle.kts" -type f
+          else
+            echo "AVISO: MoverUSB.zip não encontrado."
           fi
 
       - name: Configurar Java 17
@@ -30,50 +39,36 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      # CORREÇÃO: Verifica se o projeto está na raiz ou em subpasta
-      - name: Verificar estrutura do projeto
-        run: |
-          echo "Conteúdo da raiz:"
-          ls -la
-          if [ -f settings.gradle.kts ]; then
-            echo "PROJETO NA RAIZ"
-          elif [ -f MoverUSB/settings.gradle.kts ]; then
-            echo "PROJETO NA SUBPASTA MoverUSB"
-            cd MoverUSB
-          else
-            echo "ERRO: settings.gradle.kts não encontrado!"
-            exit 1
-          fi
-
-      - name: Gerar Gradle Wrapper (se necessário)
-        run: |
-          # Se o projeto está na subpasta, entra nela
-          if [ -d MoverUSB ] && [ -f MoverUSB/settings.gradle.kts ] && [ ! -f settings.gradle.kts ]; then
-            cd MoverUSB
-          fi
-          gradle wrapper
-
-      - name: Dar permissão de execução ao gradlew
-        run: |
-          if [ -d MoverUSB ] && [ -f MoverUSB/settings.gradle.kts ] && [ ! -f settings.gradle.kts ]; then
-            cd MoverUSB
-          fi
-          chmod +x gradlew
-
+      # CORREÇÃO: Detecta automaticamente a pasta do projeto e executa os comandos nela
       - name: Compilar APK (Release)
         run: |
-          if [ -d MoverUSB ] && [ -f MoverUSB/settings.gradle.kts ] && [ ! -f settings.gradle.kts ]; then
-            cd MoverUSB
+          # Procura o diretório que contém o settings.gradle.kts
+          PROJECT_DIR=$(dirname $(find . -name "settings.gradle.kts" -type f | head -n 1))
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERRO: settings.gradle.kts não encontrado em lugar nenhum!"
+            exit 1
           fi
+          echo "Projeto encontrado em: $PROJECT_DIR"
+          
+          cd "$PROJECT_DIR"
+          # Gera o wrapper se necessário
+          if [ ! -f gradlew ]; then
+            gradle wrapper
+          fi
+          chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Renomear APK
         run: |
-          # Procura o APK tanto na raiz quanto na subpasta
-          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk MoverUSB.apk
-          elif [ -f MoverUSB/app/build/outputs/apk/release/app-release.apk ]; then
-            cp MoverUSB/app/build/outputs/apk/release/app-release.apk MoverUSB.apk
+          # Procura o APK em qualquer lugar
+          APK_PATH=$(find . -path "*/build/outputs/apk/release/*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            APK_PATH=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
+          fi
+          
+          if [ -n "$APK_PATH" ]; then
+            cp "$APK_PATH" MoverUSB.apk
+            echo "APK copiado de: $APK_PATH"
           else
             echo "Erro: Arquivo APK não encontrado!"
             exit 1
