@@ -120,10 +120,30 @@ object Adb {
 
     /** Verifica se a ligação ainda responde (pode ficar "pendurada" depois de comandos longos). */
     private fun alive(m: Manager): Boolean = try {
-        m.openStream("shell:echo ok").use { st ->
-            st.openInputStream().use { it.readBytes() }.toString(Charsets.UTF_8).trim() == "ok"
-        }
+        readAll(m, "shell:echo ok").trim() == "ok"
     } catch (_: Exception) { false }
+
+    /**
+     * Lê toda a resposta de um comando. A libadb lança "Stream closed." quando o comando
+     * termina (em vez de devolver fim de ficheiro), por isso isso é tratado como fim normal.
+     */
+    private fun readAll(m: Manager, dest: String): String {
+        val out = java.io.ByteArrayOutputStream()
+        m.openStream(dest).use { stream ->
+            val ins = stream.openInputStream()
+            val buf = ByteArray(8192)
+            try {
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+            } catch (e: IOException) {
+                if (e.message?.contains("Stream closed") != true) throw e
+            }
+        }
+        return out.toString("UTF-8")
+    }
 
     val isConnected: Boolean
         get() = try { mgr?.isConnected == true } catch (_: Exception) { false }
@@ -233,9 +253,9 @@ object Adb {
             return try {
                 runShell(cmd)
             } catch (e: Exception) {
-                // Ligação caída ("Stream closed"): volta a ligar uma vez e repete
+                // Ligação realmente caída: volta a ligar uma vez e repete
                 val ctx = appCtx
-                if (ctx == null || userDisconnected) throw e
+                if (ctx == null || userDisconnected || mgr?.isConnected == true) throw e
                 try { mgr?.disconnect() } catch (_: Exception) { }
                 host = null; mode = null
                 try { connect(ctx) } catch (_: Exception) { throw IOException("Erro no ADB: ${e.message}", e) }
@@ -249,9 +269,7 @@ object Adb {
     private fun runShell(cmd: String): String {
         val m = mgr ?: throw IOException("ADB desligado")
         try {
-            m.openStream("shell:$cmd").use { stream ->
-                return stream.openInputStream().use { it.readBytes() }.toString(Charsets.UTF_8).trim()
-            }
+            return readAll(m, "shell:$cmd").trim()
         } catch (e: Exception) {
             throw IOException("Erro no ADB: ${e.message}", e)
         }
