@@ -17,6 +17,7 @@ jobs:
           if [ -f MoverUSB.zip ]; then
             unzip -o MoverUSB.zip -d .
           fi
+          echo "--- Procurando settings.gradle.kts ---"
           find . -name "settings.gradle.kts" -type f
 
       - name: Configurar Java 17
@@ -32,37 +33,35 @@ jobs:
 
       - name: Compilar APK (Debug)
         run: |
-          # Localiza o diretório do projeto Android
           PROJECT_DIR=$(dirname $(find . -name "settings.gradle.kts" -type f | head -n 1))
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERRO: settings.gradle.kts não encontrado!"
             exit 1
           fi
           echo "Projeto encontrado em: $PROJECT_DIR"
+          
           cd "$PROJECT_DIR"
           
-          # Gera o wrapper caso não exista
           if [ ! -f gradlew ]; then
             gradle wrapper
           fi
           chmod +x gradlew
           
-          # Executa a compilação salvando o log completo em build.log
+          # Salva o log na raiz do workspace do GitHub, garantindo que o upload o encontre
           set +e
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           BUILD_EXIT_CODE=${PIPESTATUS[0]}
           set -e
           
-          # Se falhar, exibe as últimas 50 linhas do log no console
           if [ $BUILD_EXIT_CODE -ne 0 ]; then
             echo "========== ERRO NO BUILD =========="
-            tail -n 50 build.log
+            tail -n 50 "$GITHUB_WORKSPACE/build.log"
             exit 1
           fi
 
       - name: Renomear APK
         run: |
-          # Procura o APK gerado (Debug)
+          # Procura o APK de debug de forma ampla
           APK_PATH=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
           if [ -n "$APK_PATH" ]; then
             cp "$APK_PATH" MoverUSB-debug.apk
@@ -79,11 +78,10 @@ jobs:
           path: MoverUSB-debug.apk
           if-no-files-found: error
 
-      # Opcional: Salva o build.log como artefato para você baixar e ler completo
+      # Vai subir o build.log da raiz do workspace
       - name: Upload do Log de Build
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: |
-            **/build.log
+          path: build.log
