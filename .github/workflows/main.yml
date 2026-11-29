@@ -32,20 +32,37 @@ jobs:
 
       - name: Compilar APK (Debug)
         run: |
+          # Localiza o diretório do projeto Android
           PROJECT_DIR=$(dirname $(find . -name "settings.gradle.kts" -type f | head -n 1))
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERRO: settings.gradle.kts não encontrado!"
             exit 1
           fi
+          echo "Projeto encontrado em: $PROJECT_DIR"
           cd "$PROJECT_DIR"
-          if [ ! -f gradlew ]; then gradle wrapper; fi
+          
+          # Gera o wrapper caso não exista
+          if [ ! -f gradlew ]; then
+            gradle wrapper
+          fi
           chmod +x gradlew
           
-          # Trocado para assembleDebug (não exige assinatura)
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          # Executa a compilação salvando o log completo em build.log
+          set +e
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+          BUILD_EXIT_CODE=${PIPESTATUS[0]}
+          set -e
+          
+          # Se falhar, exibe as últimas 50 linhas do log no console
+          if [ $BUILD_EXIT_CODE -ne 0 ]; then
+            echo "========== ERRO NO BUILD =========="
+            tail -n 50 build.log
+            exit 1
+          fi
 
       - name: Renomear APK
         run: |
+          # Procura o APK gerado (Debug)
           APK_PATH=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
           if [ -n "$APK_PATH" ]; then
             cp "$APK_PATH" MoverUSB-debug.apk
@@ -61,3 +78,12 @@ jobs:
           name: MoverUSB-apk-debug
           path: MoverUSB-debug.apk
           if-no-files-found: error
+
+      # Opcional: Salva o build.log como artefato para você baixar e ler completo
+      - name: Upload do Log de Build
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            **/build.log
