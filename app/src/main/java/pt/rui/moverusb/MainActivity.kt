@@ -392,9 +392,18 @@ class MainActivity : Activity() {
             try { Adb.shell("rm -f $log") } catch (_: Exception) { }
             freeBytes(toUsb)
         }
+        // Fecha a app por completo antes de a mover (serviços, VPN, processos em segundo plano)
+        status("A fechar ${app.label} antes de a mover (${index + 1}/$count)…")
+        withContext(Dispatchers.IO) {
+            try { Adb.shell("am force-stop ${app.pkg}") } catch (_: Exception) { }
+        }
+        kotlinx.coroutines.delay(800)
         val started = withContext(Dispatchers.IO) {
-            try { Adb.shell("nohup sh -c 'pm move-package ${app.pkg} $dest; echo EXIT:\$?' > $log 2>&1 &"); true }
-            catch (_: Exception) { false }
+            try {
+                Adb.shell(
+                    "nohup sh -c 'am force-stop ${app.pkg}; pm move-package ${app.pkg} $dest; echo EXIT:\$?' > $log 2>&1 &"
+                ); true
+            } catch (_: Exception) { false }
         }
         if (!started) return "Erro: não foi possível iniciar a mudança"
         val t0 = System.currentTimeMillis()
