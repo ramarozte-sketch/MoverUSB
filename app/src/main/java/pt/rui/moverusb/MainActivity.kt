@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     private lateinit var btnToUsb: Button
     private lateinit var btnToInternal: Button
     private lateinit var list: RecyclerView
+    private lateinit var pbMove: android.widget.ProgressBar
 
     private var allApps: List<AppItem> = emptyList()
     private val selected = linkedSetOf<String>()
@@ -71,6 +72,7 @@ class MainActivity : Activity() {
         btnToUsb = findViewById(R.id.btnToUsb)
         btnToInternal = findViewById(R.id.btnToInternal)
         list = findViewById(R.id.list)
+        pbMove = findViewById(R.id.pbMove)
 
         adapter = AppAdapter(onClick = ::toggle, onLongClick = ::showAppOptions)
         list.layoutManager = LinearLayoutManager(this)
@@ -320,14 +322,18 @@ class MainActivity : Activity() {
         scope.launch {
             val ok = mutableListOf<String>()
             val fail = mutableListOf<String>()
+            val grandTotal = targets.sumOf { it.sizeBytes }.coerceAtLeast(1)
+            var grandDone = 0L
+            pbMove.progress = 0
+            pbMove.visibility = View.VISIBLE
             targets.forEachIndexed { i, app ->
-                status("A mover ${app.label} (${i + 1}/${targets.size}, ${formatSize(app.sizeBytes)})… não desligue a pen.")
-                val out = withContext(Dispatchers.IO) {
-                    try { Adb.shell("pm move-package ${app.pkg} $dest") } catch (e: Exception) { "Erro: ${e.message}" }
-                }
+                val out = moveWithProgress(app, dest, toUsb, i, targets.size, grandDone, grandTotal)
+                grandDone += app.sizeBytes
                 if (out.contains("Success")) ok.add(app.label)
                 else fail.add("${app.label}: ${explain(out)}")
             }
+            pbMove.progress = 1000
+            pbMove.visibility = View.GONE
             busy = false
             selected.clear()
             updateStatusCard()
@@ -342,6 +348,57 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    /** Espaço livre (bytes) no destino: pen (via df no ADB) ou memória interna. */
+    private fun freeBytes(toUsb: Boolean): Long? {
+        if (!toUsb) return StatFs(Environment.getDataDirectory().path).availableBytes
+        val uuid = usb?.uuid ?: return null
+        return try { parseDf(Adb.shell("df -k /mnt/expand/$uuid"))?.second } catch (_: Exception) { null }
+    }
+
+    /**
+     * Move uma app em segundo plano na TV e mostra o progresso em MB, medindo quanto
+     * espaço livre o destino vai perdendo (o Android não indica o progresso da cópia).
+     */
+    private suspend fun moveWithProgress(
+        app: AppItem, dest: String, toUsb: Boolean, index: Int, count: Int, grandDone: Long, grandTotal: Long,
+    ): String {
+        val log = "/data/local/tmp/moverusb_move.log"
+        val size = app.sizeBytes.coerceAtLeast(1)
+        val before = withContext(Dispatchers.IO) {
+            try { Adb.shell("rm -f $log") } catch (_: Exception) { }
+            freeBytes(toUsb)
+        }
+        val started = withContext(Dispatchers.IO) {
+            try { Adb.shell("nohup sh -c 'pm move-package ${app.pkg} $dest; echo EXIT:\$?' > $log 2>&1 &"); true }
+            catch (_: Exception) { false }
+        }
+        if (!started) return "Erro: não foi possível iniciar a mudança"
+        val t0 = System.currentTimeMillis()
+        var out = ""
+        while (System.currentTimeMillis() - t0 < 30 * 60_000L) {
+            kotlinx.coroutines.delay(1000)
+            val (now, logOut) = withContext(Dispatchers.IO) {
+                freeBytes(toUsb) to (try { Adb.shell("cat $log") } catch (_: Exception) { "" })
+            }
+            out = logOut
+            val copied = if (before != null && now != null) (before - now).coerceIn(0, size) else 0L
+            val secs = ((System.currentTimeMillis() - t0) / 1000.0).coerceAtLeast(1.0)
+            val speed = copied / secs
+            val eta = if (speed > 0) ((size - copied) / speed).toLong() else -1
+            val pctApp = (copied * 100 / size).toInt()
+            pbMove.progress = ((grandDone + copied) * 1000 / grandTotal).toInt().coerceIn(0, 1000)
+            status(
+                "A mover ${app.label} (${index + 1}/$count): ${formatSize(copied)} de ${formatSize(size)} ($pctApp%)" +
+                    (if (speed > 0) " · ${String.format("%.1f", speed / 1048576)} MB/s" else "") +
+                    (if (eta >= 0) " · faltam ${eta / 60} min ${eta % 60} s" else "") +
+                    (if (count > 1) "\nTotal: ${formatSize(grandDone + copied)} de ${formatSize(grandTotal)}" else "") +
+                    "\nNão desligue a pen."
+            )
+            if ("EXIT:" in out) break
+        }
+        return out
     }
 
     private fun explain(out: String): String = when {
