@@ -21,7 +21,6 @@ jobs:
             unzip -o MoverUSB.zip -d .
             echo "--- Arquivos na raiz após extração ---"
             ls -la
-            # Tenta encontrar o settings.gradle.kts em qualquer subpasta
             echo "--- Procurando settings.gradle.kts ---"
             find . -name "settings.gradle.kts" -type f
           else
@@ -39,10 +38,9 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      # CORREÇÃO: Detecta automaticamente a pasta do projeto e executa os comandos nela
       - name: Compilar APK (Release)
         run: |
-          # Procura o diretório que contém o settings.gradle.kts
+          # Localiza o diretório do projeto Android
           PROJECT_DIR=$(dirname $(find . -name "settings.gradle.kts" -type f | head -n 1))
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERRO: settings.gradle.kts não encontrado em lugar nenhum!"
@@ -51,16 +49,19 @@ jobs:
           echo "Projeto encontrado em: $PROJECT_DIR"
           
           cd "$PROJECT_DIR"
-          # Gera o wrapper se necessário
+          
+          # Gera o wrapper caso não exista no repositório
           if [ ! -f gradlew ]; then
             gradle wrapper
           fi
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          
+          # --info revela a causa exata se o build falhar
+          ./gradlew assembleRelease --no-daemon --stacktrace --info
 
       - name: Renomear APK
         run: |
-          # Procura o APK em qualquer lugar
+          # Procura o APK gerado em qualquer lugar do repositório
           APK_PATH=$(find . -path "*/build/outputs/apk/release/*.apk" | head -n 1)
           if [ -z "$APK_PATH" ]; then
             APK_PATH=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
