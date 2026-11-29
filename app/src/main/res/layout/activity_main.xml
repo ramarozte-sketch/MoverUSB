@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal"
+    android:paddingStart="48dp"
+    android:paddingEnd="48dp"
+    android:paddingTop="32dp"
+    android:paddingBottom="24dp">
+
+    <ScrollView
+        android:layout_width="380dp"
+        android:layout_height="match_parent"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Mover para USB"
+                android:textColor="@color/text"
+                android:textSize="30sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/card_bg"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView android:id="@+id/tvAdb"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:textColor="@color/muted" android:textSize="15sp" />
+                <TextView android:id="@+id/tvUsb"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="@color/muted" android:textSize="15sp" />
+                <TextView android:id="@+id/tvInternal"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="@color/muted" android:textSize="15sp" />
+            </LinearLayout>
+
+            <Button android:id="@+id/btnConnect" style="@style/Btn" android:text="Ligar ao ADB da TV" />
+            <Button android:id="@+id/btnFilter" style="@style/Btn" />
+            <Button android:id="@+id/btnSelectAll" style="@style/Btn" android:text="Selecionar todas" />
+            <Button android:id="@+id/btnToUsb" style="@style/Btn" />
+            <Button android:id="@+id/btnToInternal" style="@style/Btn" />
+            <Button android:id="@+id/btnPrepare" style="@style/Btn" android:text="Preparar pen USB" />
+            <Button android:id="@+id/btnHelp" style="@style/Btn" android:text="Como funciona" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:layout_marginStart="32dp"
+        android:orientation="vertical">
+
+        <TextView android:id="@+id/tvListTitle"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="@color/text" android:textSize="20sp" android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="OK: selecionar  ·  Manter OK premido: opções da app"
+            android:textColor="@color/muted" android:textSize="14sp" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="12dp"
+            android:clipToPadding="false"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp" />
+
+        <TextView android:id="@+id/tvStatus"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/card_bg"
+            android:padding="14dp"
+            android:textColor="@color/text" android:textSize="16sp" />
+    </LinearLayout>
+</LinearLayout>

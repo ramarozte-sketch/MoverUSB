@@ -1,0 +1,478 @@
+package pt.rui.moverusb
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
+import android.provider.Settings
+import android.view.View
+import android.widget.Button
+import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : Activity() {
+
+    private enum class Filter(val title: String) {
+        INTERNAL("Apps na memória interna"),
+        USB("Apps na pen USB"),
+        ALL("Todas as apps"),
+    }
+
+    private data class UsbVolume(val id: String, val state: String, val uuid: String?)
+
+    private val scope = MainScope()
+    private lateinit var adb: AdbHelper
+    private lateinit var adapter: AppAdapter
+
+    private lateinit var tvAdb: TextView
+    private lateinit var tvUsb: TextView
+    private lateinit var tvInternal: TextView
+    private lateinit var tvListTitle: TextView
+    private lateinit var tvStatus: TextView
+    private lateinit var btnConnect: Button
+    private lateinit var btnFilter: Button
+    private lateinit var btnSelectAll: Button
+    private lateinit var btnToUsb: Button
+    private lateinit var btnToInternal: Button
+    private lateinit var list: RecyclerView
+
+    private var allApps: List<AppItem> = emptyList()
+    private val selected = linkedSetOf<String>()
+    private var filter = Filter.INTERNAL
+    private var usb: UsbVolume? = null
+    private var busy = false
+
+    private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        adb = AdbHelper(applicationContext)
+
+        tvAdb = findViewById(R.id.tvAdb)
+        tvUsb = findViewById(R.id.tvUsb)
+        tvInternal = findViewById(R.id.tvInternal)
+        tvListTitle = findViewById(R.id.tvListTitle)
+        tvStatus = findViewById(R.id.tvStatus)
+        btnConnect = findViewById(R.id.btnConnect)
+        btnFilter = findViewById(R.id.btnFilter)
+        btnSelectAll = findViewById(R.id.btnSelectAll)
+        btnToUsb = findViewById(R.id.btnToUsb)
+        btnToInternal = findViewById(R.id.btnToInternal)
+        list = findViewById(R.id.list)
+
+        adapter = AppAdapter(onClick = ::toggle, onLongClick = ::showAppOptions)
+        list.layoutManager = LinearLayoutManager(this)
+        list.adapter = adapter
+        list.itemAnimator = null
+
+        btnConnect.setOnClickListener { connectAdb(interactive = true) }
+        btnFilter.setOnClickListener {
+            filter = Filter.entries[(filter.ordinal + 1) % Filter.entries.size]
+            selected.clear()
+            render()
+        }
+        btnSelectAll.setOnClickListener {
+            val visible = visibleApps().map { it.pkg }
+            if (visible.isNotEmpty() && selected.containsAll(visible)) selected.removeAll(visible.toSet())
+            else selected.addAll(visible.filter { p -> allApps.first { it.pkg == p }.warning == null })
+            updateSelectionUi()
+        }
+        btnToUsb.setOnClickListener { moveSelected(toUsb = true) }
+        btnToInternal.setOnClickListener { moveSelected(toUsb = false) }
+        findViewById<Button>(R.id.btnPrepare).setOnClickListener { prepareUsb() }
+        findViewById<Button>(R.id.btnHelp).setOnClickListener { showHelp() }
+
+        updateStatusCard()
+        status("A carregar a lista de apps…")
+        reloadApps()
+
+        if (prefs.getBoolean("adbAuthorized", false)) connectAdb(interactive = false)
+        else showHelp()
+
+        btnConnect.requestFocus()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        scope.cancel()
+        Thread { adb.close() }.start()
+    }
+
+    // ---------- Lista ----------
+
+    private fun visibleApps(): List<AppItem> = when (filter) {
+        Filter.INTERNAL -> allApps.filter { !it.onUsb }
+        Filter.USB -> allApps.filter { it.onUsb }
+        Filter.ALL -> allApps
+    }
+
+    private fun render() {
+        val v = visibleApps()
+        selected.retainAll(v.map { it.pkg }.toSet())
+        val total = v.sumOf { it.sizeBytes }
+        tvListTitle.text = "${filter.title} (${v.size}) · ${formatSize(total)}"
+        btnFilter.text = "Mostrar: ${filter.title.removePrefix("Apps ").replaceFirstChar { it.uppercase() }}"
+        adapter.submit(v, selected.toSet())
+        updateSelectionUi()
+    }
+
+    private fun updateSelectionUi() {
+        val sel = allApps.filter { it.pkg in selected }
+        val toUsb = sel.filter { !it.onUsb }
+        val toInt = sel.filter { it.onUsb }
+        btnToUsb.text = "Mover para a pen (${toUsb.size}) · ${formatSize(toUsb.sumOf { it.sizeBytes })}"
+        btnToInternal.text = "Trazer para a interna (${toInt.size})"
+        btnToUsb.isEnabled = toUsb.isNotEmpty() && !busy
+        btnToInternal.isEnabled = toInt.isNotEmpty() && !busy
+        btnToInternal.visibility = if (filter == Filter.INTERNAL) View.GONE else View.VISIBLE
+        adapter.updateSelection(selected.toSet())
+    }
+
+    private fun toggle(app: AppItem) {
+        if (busy) return
+        if (app.pkg in selected) selected.remove(app.pkg) else selected.add(app.pkg)
+        updateSelectionUi()
+        if (app.warning != null && app.pkg in selected) status("⚠ ${app.label}: ${app.warning}.")
+    }
+
+    private fun reloadApps(after: (() -> Unit)? = null) {
+        scope.launch {
+            allApps = withContext(Dispatchers.IO) { AppLoader.load(applicationContext) }
+            render()
+            if (!busy) status(
+                if (adb.isConnected) "Pronto. Selecione as apps e escolha \"Mover para a pen\"."
+                else "Ligue o ADB para poder mover apps automaticamente."
+            )
+            after?.invoke()
+        }
+    }
+
+    // ---------- ADB ----------
+
+    private fun connectAdb(interactive: Boolean) {
+        if (busy) return
+        busy = true
+        btnConnect.isEnabled = false
+        status(
+            if (interactive) "A ligar… Se aparecer \"Permitir depuração USB?\", marque \"Permitir sempre a partir deste computador\" e escolha OK."
+            else "A ligar ao ADB…"
+        )
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val host = adb.connect()
+                    // Dá à própria app acesso às estatísticas de tamanho das apps
+                    adb.shell("appops set $packageName GET_USAGE_STATS allow")
+                    // Permite mover qualquer app (mesmo as que não declaram suporte a armazenamento externo)
+                    adb.shell("settings put global force_allow_on_external 1")
+                    Result.success(host)
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            busy = false
+            btnConnect.isEnabled = true
+            result.onSuccess { host ->
+                prefs.edit().putBoolean("adbAuthorized", true).apply()
+                btnConnect.text = "ADB ligado ✓ (religar)"
+                detectUsb()
+            }.onFailure { e ->
+                updateStatusCard()
+                status("Não foi possível ligar ao ADB: ${e.message}")
+                if (interactive) showAdbHelp(e.message)
+            }
+        }
+    }
+
+    private fun detectUsb() {
+        scope.launch {
+            usb = withContext(Dispatchers.IO) {
+                try {
+                    adb.shell("sm list-volumes private").lines()
+                        .map { it.trim().split(Regex("\\s+")) }
+                        .filter { it.size >= 3 && it[0].startsWith("private:") }
+                        .map { UsbVolume(it[0], it[1], it[2].takeIf { u -> u != "null" }) }
+                        .sortedByDescending { it.state == "mounted" }
+                        .firstOrNull()
+                } catch (_: Exception) { null }
+            }
+            updateStatusCard()
+            reloadApps()
+        }
+    }
+
+    private fun updateStatusCard() {
+        tvAdb.text = if (adb.isConnected) "● ADB: ligado (${adb.host})" else "● ADB: desligado"
+        tvAdb.setTextColor(getColor(if (adb.isConnected) R.color.ok else R.color.bad))
+
+        val st = StatFs(Environment.getDataDirectory().path)
+        tvInternal.text = "Memória interna: ${formatSize(st.availableBytes)} livres de ${formatSize(st.totalBytes)}"
+
+        val u = usb
+        when {
+            !adb.isConnected -> {
+                tvUsb.text = "● Pen USB: ligue o ADB para detetar"
+                tvUsb.setTextColor(getColor(R.color.muted))
+            }
+            u == null -> {
+                tvUsb.text = "● Pen USB: não preparada como armazenamento interno"
+                tvUsb.setTextColor(getColor(R.color.warn))
+            }
+            u.state != "mounted" || u.uuid == null -> {
+                tvUsb.text = "● Pen USB: ${u.state} (está ligada à TV?)"
+                tvUsb.setTextColor(getColor(R.color.bad))
+            }
+            else -> {
+                tvUsb.text = "● Pen USB: pronta"
+                tvUsb.setTextColor(getColor(R.color.ok))
+                scope.launch {
+                    val df = withContext(Dispatchers.IO) {
+                        try { parseDf(adb.shell("df -k /mnt/expand/${u.uuid}")) } catch (_: Exception) { null }
+                    }
+                    if (df != null) tvUsb.text = "● Pen USB: ${formatSize(df.second)} livres de ${formatSize(df.first)}"
+                }
+            }
+        }
+    }
+
+    /** Devolve (total, livre) em bytes. */
+    private fun parseDf(out: String): Pair<Long, Long>? {
+        val line = out.lines().drop(1).firstOrNull { it.isNotBlank() } ?: return null
+        val p = line.trim().split(Regex("\\s+"))
+        if (p.size < 4) return null
+        val total = p[1].toLongOrNull() ?: return null
+        val avail = p[3].toLongOrNull() ?: return null
+        return total * 1024 to avail * 1024
+    }
+
+    // ---------- Mover ----------
+
+    private fun moveSelected(toUsb: Boolean) {
+        if (busy) return
+        val targets = allApps.filter { it.pkg in selected && it.onUsb != toUsb }
+        if (targets.isEmpty()) return
+
+        if (!adb.isConnected) {
+            AlertDialog.Builder(this)
+                .setTitle("ADB desligado")
+                .setMessage(
+                    "Sem ADB, o Android só deixa mover cada app manualmente nas Definições " +
+                        "(Armazenamento usado › Alterar).\n\nQuer ligar o ADB agora, ou abrir as definições da app \"${targets.first().label}\"?"
+                )
+                .setPositiveButton("Ligar ADB") { _, _ -> connectAdb(true) }
+                .setNeutralButton("Abrir definições") { _, _ -> openAppSettings(targets.first().pkg) }
+                .setNegativeButton("Cancelar", null)
+                .show()
+            return
+        }
+        val dest = if (toUsb) usb?.uuid else "internal"
+        if (dest == null) {
+            AlertDialog.Builder(this)
+                .setTitle("Pen USB não preparada")
+                .setMessage("Primeiro é preciso formatar a pen como armazenamento interno da TV. Use \"Preparar pen USB\".")
+                .setPositiveButton("Preparar agora") { _, _ -> prepareUsb() }
+                .setNegativeButton("Cancelar", null)
+                .show()
+            return
+        }
+
+        busy = true
+        updateSelectionUi()
+        scope.launch {
+            val ok = mutableListOf<String>()
+            val fail = mutableListOf<String>()
+            targets.forEachIndexed { i, app ->
+                status("A mover ${app.label} (${i + 1}/${targets.size}, ${formatSize(app.sizeBytes)})… não desligue a pen.")
+                val out = withContext(Dispatchers.IO) {
+                    try { adb.shell("pm move-package ${app.pkg} $dest") } catch (e: Exception) { "Erro: ${e.message}" }
+                }
+                if (out.contains("Success")) ok.add(app.label)
+                else fail.add("${app.label}: ${explain(out)}")
+            }
+            busy = false
+            selected.clear()
+            updateStatusCard()
+            reloadApps {
+                status("Concluído: ${ok.size} movida(s), ${fail.size} com erro.")
+                if (fail.isNotEmpty()) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Algumas apps não foram movidas")
+                        .setMessage(fail.joinToString("\n\n"))
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun explain(out: String): String = when {
+        "INSUFFICIENT_STORAGE" in out -> "espaço insuficiente no destino"
+        "MOVE_FAILED_SYSTEM_PACKAGE" in out || "SYSTEM_PACKAGE" in out -> "é uma app de sistema"
+        "FORWARD_LOCKED" in out -> "app protegida, não pode ser movida"
+        "INVALID_LOCATION" in out -> "a app não permite esta localização"
+        "DEVICE_ADMIN" in out -> "é administradora do dispositivo"
+        "OPERATION_PENDING" in out -> "já existe uma mudança em curso"
+        "3rd party" in out || "INTERNAL_ONLY" in out -> "a app exige memória interna"
+        else -> out.lines().lastOrNull { it.isNotBlank() }?.take(160) ?: "erro desconhecido"
+    }
+
+    private fun showAppOptions(app: AppItem) {
+        if (busy) return
+        val opts = mutableListOf<Pair<String, () -> Unit>>()
+        if (!app.onUsb) opts += "Mover só esta app para a pen" to {
+            selected.clear(); selected.add(app.pkg); moveSelected(true)
+        }
+        if (app.onUsb) opts += "Trazer esta app para a memória interna" to {
+            selected.clear(); selected.add(app.pkg); moveSelected(false)
+        }
+        opts += "Abrir definições da app" to { openAppSettings(app.pkg) }
+        AlertDialog.Builder(this)
+            .setTitle("${app.label} · ${formatSize(app.sizeBytes)}")
+            .setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun openAppSettings(pkg: String) {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+        } catch (_: Exception) {
+            status("Não foi possível abrir as definições desta app.")
+        }
+    }
+
+    // ---------- Preparar pen ----------
+
+    private fun prepareUsb() {
+        if (busy) return
+        if (!adb.isConnected) {
+            AlertDialog.Builder(this)
+                .setTitle("Preparar pen USB")
+                .setMessage(
+                    "Pode fazê-lo nas Definições da TV: Definições › Preferências do dispositivo › Armazenamento › " +
+                        "(a sua pen) › \"Apagar e formatar como armazenamento do dispositivo\".\n\n" +
+                        "Ou ligue o ADB e a app faz isso por si."
+                )
+                .setPositiveButton("Abrir Armazenamento") { _, _ ->
+                    try { startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }
+                    catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }
+                .setNeutralButton("Ligar ADB") { _, _ -> connectAdb(true) }
+                .setNegativeButton("Cancelar", null)
+                .show()
+            return
+        }
+        if (usb?.uuid != null && usb?.state == "mounted") {
+            AlertDialog.Builder(this)
+                .setTitle("A pen já está pronta")
+                .setMessage("A pen USB já está formatada como armazenamento interno. Pode mover apps para ela.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        busy = true
+        status("A procurar a pen USB…")
+        scope.launch {
+            val disks = withContext(Dispatchers.IO) {
+                fun list() = try {
+                    adb.shell("sm list-disks adoptable").lines().map { it.trim() }.filter { it.startsWith("disk:") }
+                } catch (_: Exception) { emptyList() }
+                var d = list()
+                if (d.isEmpty()) {
+                    try { adb.shell("sm set-force-adoptable on") } catch (_: Exception) { }
+                    d = list()
+                }
+                d
+            }
+            busy = false
+            if (disks.isEmpty()) {
+                status("Não encontrei nenhuma pen USB compatível. Confirme que está ligada à TV.")
+                return@launch
+            }
+            val disk = disks.first()
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Formatar a pen USB?")
+                .setMessage(
+                    "ATENÇÃO: isto APAGA tudo o que está na pen ($disk).\n\n" +
+                        "Depois de formatada, a pen fica encriptada e só funciona nesta TV, e tem de ficar sempre ligada: " +
+                        "as apps que estiverem nela não abrem sem a pen.\n\n" +
+                        "Use de preferência uma pen USB 3.0 rápida (ou um disco SSD)."
+                )
+                .setPositiveButton("Apagar e formatar") { _, _ -> doPartition(disk) }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        }
+    }
+
+    private fun doPartition(disk: String) {
+        busy = true
+        status("A formatar a pen… pode demorar alguns minutos. Não a desligue.")
+        scope.launch {
+            val out = withContext(Dispatchers.IO) {
+                try { adb.shell("sm partition $disk private") } catch (e: Exception) { "Erro: ${e.message}" }
+            }
+            busy = false
+            if (out.isNotBlank() && ("Error" in out || "Erro" in out || "Exception" in out)) {
+                status("A formatação falhou: ${out.lines().last()}")
+            } else {
+                status("Pen formatada. A verificar…")
+            }
+            detectUsb()
+        }
+    }
+
+    // ---------- Ajuda ----------
+
+    private fun showHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("Como funciona")
+            .setMessage(
+                "O Android não deixa uma app normal mover outras apps. Esta app liga-se ao ADB da própria TV " +
+                    "(sem PC) para o fazer.\n\n" +
+                    "1. Definições › Preferências do dispositivo › Acerca de › carregue 7 vezes em \"Compilação\" " +
+                    "para ativar as Opções de programador.\n\n" +
+                    "2. Definições › Preferências do dispositivo › Opções de programador › ative \"Depuração USB\".\n\n" +
+                    "3. Aqui, carregue em \"Ligar ao ADB da TV\" e aceite o pedido marcando \"Permitir sempre\".\n\n" +
+                    "4. Ligue a pen USB e use \"Preparar pen USB\" (apaga a pen).\n\n" +
+                    "5. Selecione as apps maiores e carregue em \"Mover para a pen\".\n\n" +
+                    "Dicas: deixe na memória interna o launcher, o teclado e apps com widgets ou que arrancam com a TV. " +
+                    "A pen tem de ficar sempre ligada."
+            )
+            .setPositiveButton("Percebi", null)
+            .show()
+    }
+
+    private fun showAdbHelp(msg: String?) {
+        AlertDialog.Builder(this)
+            .setTitle("Não consegui ligar ao ADB")
+            .setMessage(
+                "${msg ?: ""}\n\n" +
+                    "• Confirme que a \"Depuração USB\" está ativa nas Opções de programador.\n" +
+                    "• Se a TV perguntou \"Permitir depuração?\", escolha OK com \"Permitir sempre\".\n" +
+                    "• Se recusou por engano, desative e volte a ativar a Depuração USB e tente de novo.\n" +
+                    "• A TV tem de estar ligada à rede (Wi-Fi ou cabo)."
+            )
+            .setPositiveButton("Tentar de novo") { _, _ -> connectAdb(true) }
+            .setNeutralButton("Abrir Definições") { _, _ ->
+                try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun status(msg: String) {
+        tvStatus.text = msg
+    }
+}
