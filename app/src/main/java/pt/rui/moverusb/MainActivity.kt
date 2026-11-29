@@ -372,6 +372,13 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Verifica no PackageManager se a app já está no destino (pen ou memória interna). */
+    private fun isOnDestination(pkg: String, toUsb: Boolean): Boolean = try {
+        @Suppress("DEPRECATION")
+        val ai = packageManager.getApplicationInfo(pkg, 0)
+        (ai.storageUuid != android.os.storage.StorageManager.UUID_DEFAULT) == toUsb
+    } catch (_: Exception) { false }
+
     /** Lança um comando em segundo plano na TV sem ficar à espera que termine. */
     private suspend fun launchBackground(cmd: String): Boolean {
         val r = kotlinx.coroutines.withTimeoutOrNull(6_000) {
@@ -399,9 +406,11 @@ class MainActivity : Activity() {
     ): String {
         val log = "/data/local/tmp/moverusb_move.log"
         val size = app.sizeBytes.coerceAtLeast(1)
-        val before = withContext(Dispatchers.IO) {
-            try { Adb.shell("rm -f $log") } catch (_: Exception) { }
-            freeBytes(toUsb)
+        val before = kotlinx.coroutines.withTimeoutOrNull(8_000) {
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                try { Adb.shell("rm -f $log") } catch (_: Exception) { }
+                freeBytes(toUsb)
+            }
         }
         // Fecha a app por completo antes de a mover (serviços, VPN, processos em segundo plano)
         status("A fechar ${app.label} antes de a mover (${index + 1}/$count)…")
@@ -418,27 +427,48 @@ class MainActivity : Activity() {
         if (!started) return "Erro: não foi possível iniciar a mudança"
         val t0 = System.currentTimeMillis()
         var out = ""
-        while (System.currentTimeMillis() - t0 < 30 * 60_000L) {
+        var lastCopied = 0L
+        while (true) {
             kotlinx.coroutines.delay(1000)
-            val (now, logOut) = withContext(Dispatchers.IO) {
-                freeBytes(toUsb) to (try { Adb.shell("cat $log") } catch (_: Exception) { "" })
+            val elapsed = (System.currentTimeMillis() - t0) / 1000
+            // 1) Fonte fiável: o próprio Android diz onde a app está instalada
+            if (isOnDestination(app.pkg, toUsb)) { out = "Success"; break }
+            // 2) Registo do comando (com tempo limite, para o ecrã nunca congelar)
+            val polled = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                    freeBytes(toUsb) to (try { Adb.shell("cat $log") } catch (_: Exception) { "" })
+                }
             }
-            out = logOut
-            val copied = if (before != null && now != null) (before - now).coerceIn(0, size) else 0L
-            val secs = ((System.currentTimeMillis() - t0) / 1000.0).coerceAtLeast(1.0)
-            val speed = copied / secs
-            val eta = if (speed > 0) ((size - copied) / speed).toLong() else -1
-            val pctApp = (copied * 100 / size).toInt()
-            pbMove.progress = ((grandDone + copied) * 1000 / grandTotal).toInt().coerceIn(0, 1000)
-            status(
-                "A mover ${app.label} (${index + 1}/$count): ${formatSize(copied)} de ${formatSize(size)} ($pctApp%)" +
+            if (polled != null) {
+                val (now, logOut) = polled
+                if (logOut.isNotBlank()) out = logOut
+                if (before != null && now != null) lastCopied = (before - now).coerceIn(0, size)
+            }
+            if ("EXIT:" in out) {
+                // Dá 2 s ao Android para atualizar o registo da app
+                kotlinx.coroutines.delay(2000)
+                if (isOnDestination(app.pkg, toUsb)) out = "Success\n$out"
+                break
+            }
+            if (elapsed > 15 * 60) { out = "Erro: sem resposta da TV ao fim de 15 minutos"; break }
+
+            val pctApp = (lastCopied * 100 / size).toInt()
+            pbMove.progress = ((grandDone + lastCopied) * 1000 / grandTotal).toInt().coerceIn(0, 1000)
+            val finishing = lastCopied >= size * 95 / 100
+            val speed = if (elapsed > 0) lastCopied.toDouble() / elapsed else 0.0
+            val eta = if (speed > 0 && !finishing) ((size - lastCopied) / speed).toLong() else -1
+            val head = if (finishing)
+                "A finalizar ${app.label} (${index + 1}/$count): cópia feita, o Android está a instalar a app na pen"
+            else
+                "A mover ${app.label} (${index + 1}/$count): ${formatSize(lastCopied)} de ${formatSize(size)} ($pctApp%)" +
                     (if (speed > 0) " · ${String.format("%.1f", speed / 1048576)} MB/s" else "") +
-                    (if (eta >= 0) " · faltam ${eta / 60} min ${eta % 60} s" else "") +
-                    (if (count > 1) "\nTotal: ${formatSize(grandDone + copied)} de ${formatSize(grandTotal)}" else "") +
+                    (if (eta >= 0) " · faltam ~${eta / 60} min ${eta % 60} s" else "")
+            status(
+                head + " · ${elapsed / 60}:${String.format("%02d", elapsed % 60)}" +
+                    (if (count > 1) "\nTotal: ${formatSize(grandDone + lastCopied)} de ${formatSize(grandTotal)}" else "") +
                     (if (cancelMove) "\nVai parar quando esta app terminar (não é seguro interromper a meio)."
                     else "\nNão desligue a pen.")
             )
-            if ("EXIT:" in out) break
         }
         return out
     }
