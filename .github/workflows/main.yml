@@ -14,18 +14,10 @@ jobs:
 
       - name: Descomprimir ZIP (se existir)
         run: |
-          echo "--- Arquivos na raiz antes da extração ---"
-          ls -la
           if [ -f MoverUSB.zip ]; then
-            echo "--- Extraindo MoverUSB.zip ---"
             unzip -o MoverUSB.zip -d .
-            echo "--- Arquivos na raiz após extração ---"
-            ls -la
-            echo "--- Procurando settings.gradle.kts ---"
-            find . -name "settings.gradle.kts" -type f
-          else
-            echo "AVISO: MoverUSB.zip não encontrado."
           fi
+          find . -name "settings.gradle.kts" -type f
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
@@ -38,46 +30,34 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      - name: Compilar APK (Release)
+      - name: Compilar APK (Debug)
         run: |
-          # Localiza o diretório do projeto Android
           PROJECT_DIR=$(dirname $(find . -name "settings.gradle.kts" -type f | head -n 1))
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERRO: settings.gradle.kts não encontrado em lugar nenhum!"
+            echo "ERRO: settings.gradle.kts não encontrado!"
             exit 1
           fi
-          echo "Projeto encontrado em: $PROJECT_DIR"
-          
           cd "$PROJECT_DIR"
-          
-          # Gera o wrapper caso não exista no repositório
-          if [ ! -f gradlew ]; then
-            gradle wrapper
-          fi
+          if [ ! -f gradlew ]; then gradle wrapper; fi
           chmod +x gradlew
           
-          # --info revela a causa exata se o build falhar
-          ./gradlew assembleRelease --no-daemon --stacktrace --info
+          # Trocado para assembleDebug (não exige assinatura)
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Renomear APK
         run: |
-          # Procura o APK gerado em qualquer lugar do repositório
-          APK_PATH=$(find . -path "*/build/outputs/apk/release/*.apk" | head -n 1)
-          if [ -z "$APK_PATH" ]; then
-            APK_PATH=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
-          fi
-          
+          APK_PATH=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
           if [ -n "$APK_PATH" ]; then
-            cp "$APK_PATH" MoverUSB.apk
+            cp "$APK_PATH" MoverUSB-debug.apk
             echo "APK copiado de: $APK_PATH"
           else
-            echo "Erro: Arquivo APK não encontrado!"
+            echo "Erro: Arquivo APK Debug não encontrado!"
             exit 1
           fi
 
       - name: Upload do APK
         uses: actions/upload-artifact@v4
         with:
-          name: MoverUSB-apk
-          path: MoverUSB.apk
+          name: MoverUSB-apk-debug
+          path: MoverUSB-debug.apk
           if-no-files-found: error
