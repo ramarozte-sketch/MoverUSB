@@ -1,3 +1,4 @@
+
 name: Compilar APK
 
 on:
@@ -5,71 +6,105 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout do código
         uses: actions/checkout@v4
 
+      - name: Inicializar log
+        run: |
+          touch "$GITHUB_WORKSPACE/build.log"
+
       - name: Descomprimir ZIP (se existir)
+        shell: bash
         run: |
           if [ -f MoverUSB.zip ]; then
+            echo "A descomprimir MoverUSB.zip..."
             unzip -o MoverUSB.zip -d .
           fi
-          echo "--- Procurando settings.gradle.kts ---"
-          find . -name "settings.gradle.kts" -type f
+
+          echo "Projetos Gradle encontrados:"
+          find . -type f \( \
+            -name "settings.gradle.kts" -o \
+            -name "settings.gradle" \
+          \) -not -path "*/.gradle/*"
 
       - name: Configurar Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
       - name: Configurar Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.11.1
+          gradle-version: '8.11.1'
 
-      - name: Compilar APK (Debug)
+      - name: Localizar e compilar projeto
+        shell: bash
         run: |
-          PROJECT_DIR=$(dirname $(find . -name "settings.gradle.kts" -type f | head -n 1))
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERRO: settings.gradle.kts não encontrado!"
+          set -o pipefail
+
+          SETTINGS_FILE=$(find . -type f \( \
+            -name "settings.gradle.kts" -o \
+            -name "settings.gradle" \
+          \) -not -path "*/.gradle/*" -print -quit)
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERRO: Nenhum settings.gradle encontrado!"
             exit 1
           fi
-          echo "Projeto encontrado em: $PROJECT_DIR"
-          
+
+          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+          PROJECT_DIR=$(realpath "$PROJECT_DIR")
+
+          echo "Projeto encontrado: $PROJECT_DIR"
+
           cd "$PROJECT_DIR"
-          
+
           if [ ! -f gradlew ]; then
-            gradle wrapper
+            echo "Wrapper não encontrado. A gerar Gradle Wrapper..."
+            gradle wrapper --gradle-version 8.11.1
           fi
+
           chmod +x gradlew
-          
-          # Salva o log na raiz do workspace do GitHub, garantindo que o upload o encontre
-          set +e
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
-          BUILD_EXIT_CODE=${PIPESTATUS[0]}
-          set -e
-          
-          if [ $BUILD_EXIT_CODE -ne 0 ]; then
-            echo "========== ERRO NO BUILD =========="
-            tail -n 50 "$GITHUB_WORKSPACE/build.log"
+
+          echo "A iniciar compilação APK Debug..."
+
+          if ! ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace \
+            --warning-mode all \
+            2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
+
+            echo "========== ERRO NA COMPILAÇÃO =========="
+            tail -n 100 "$GITHUB_WORKSPACE/build.log"
             exit 1
           fi
 
-      - name: Renomear APK
+          echo "BUILD CONCLUÍDO COM SUCESSO!"
+
+      - name: Localizar APK
+        shell: bash
         run: |
-          # Procura o APK de debug de forma ampla
-          APK_PATH=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
-          if [ -n "$APK_PATH" ]; then
-            cp "$APK_PATH" MoverUSB-debug.apk
-            echo "APK copiado de: $APK_PATH"
-          else
-            echo "Erro: Arquivo APK Debug não encontrado!"
+          APK_PATH=$(find . -type f \
+            -path "*/build/outputs/apk/debug/*.apk" \
+            -print -quit)
+
+          if [ -z "$APK_PATH" ]; then
+            echo "ERRO: APK Debug não encontrado!"
             exit 1
           fi
+
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/MoverUSB-debug.apk"
+
+          echo "APK encontrado: $APK_PATH"
 
       - name: Upload do APK
         uses: actions/upload-artifact@v4
@@ -78,10 +113,10 @@ jobs:
           path: MoverUSB-debug.apk
           if-no-files-found: error
 
-      # Vai subir o build.log da raiz do workspace
       - name: Upload do Log de Build
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
           path: build.log
+          if-no-files-found: warn
