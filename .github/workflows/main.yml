@@ -12,7 +12,6 @@ jobs:
       - name: Checkout do código
         uses: actions/checkout@v4
 
-      # Se enviares so o ChatLocal.zip, e descomprimido aqui
       - name: Descomprimir ZIP (se existir)
         run: |
           if [ -f MoverUSB.zip ]; then
@@ -31,22 +30,50 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      # SOLUÇÃO: Gera o wrapper caso ele não exista no repositório
+      # CORREÇÃO: Verifica se o projeto está na raiz ou em subpasta
+      - name: Verificar estrutura do projeto
+        run: |
+          echo "Conteúdo da raiz:"
+          ls -la
+          if [ -f settings.gradle.kts ]; then
+            echo "PROJETO NA RAIZ"
+          elif [ -f MoverUSB/settings.gradle.kts ]; then
+            echo "PROJETO NA SUBPASTA MoverUSB"
+            cd MoverUSB
+          else
+            echo "ERRO: settings.gradle.kts não encontrado!"
+            exit 1
+          fi
+
       - name: Gerar Gradle Wrapper (se necessário)
-        run: gradle wrapper
+        run: |
+          # Se o projeto está na subpasta, entra nela
+          if [ -d MoverUSB ] && [ -f MoverUSB/settings.gradle.kts ] && [ ! -f settings.gradle.kts ]; then
+            cd MoverUSB
+          fi
+          gradle wrapper
 
       - name: Dar permissão de execução ao gradlew
-        run: chmod +x gradlew
+        run: |
+          if [ -d MoverUSB ] && [ -f MoverUSB/settings.gradle.kts ] && [ ! -f settings.gradle.kts ]; then
+            cd MoverUSB
+          fi
+          chmod +x gradlew
 
       - name: Compilar APK (Release)
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        run: |
+          if [ -d MoverUSB ] && [ -f MoverUSB/settings.gradle.kts ] && [ ! -f settings.gradle.kts ]; then
+            cd MoverUSB
+          fi
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Renomear APK
         run: |
+          # Procura o APK tanto na raiz quanto na subpasta
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             cp app/build/outputs/apk/release/app-release.apk MoverUSB.apk
-          elif [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk MoverUSB.apk
+          elif [ -f MoverUSB/app/build/outputs/apk/release/app-release.apk ]; then
+            cp MoverUSB/app/build/outputs/apk/release/app-release.apk MoverUSB.apk
           else
             echo "Erro: Arquivo APK não encontrado!"
             exit 1
