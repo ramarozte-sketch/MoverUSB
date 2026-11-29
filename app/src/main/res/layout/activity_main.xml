@@ -47,7 +47,7 @@
                     android:textColor="@color/muted" android:textSize="15sp" />
             </LinearLayout>
 
-            <Button android:id="@+id/btnConnect" style="@style/Btn" android:text="Ligar ao ADB da TV" />
+            <Button android:id="@+id/btnConnect" style="@style/Btn" android:text="Ligar ao ADB" />
             <Button android:id="@+id/btnFilter" style="@style/Btn" />
             <Button android:id="@+id/btnSelectAll" style="@style/Btn" android:text="Selecionar todas" />
             <Button android:id="@+id/btnToUsb" style="@style/Btn" />

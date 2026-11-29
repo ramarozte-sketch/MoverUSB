@@ -9,8 +9,8 @@
     android:clickable="true"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp"
+    android:paddingStart="@dimen/row_pad"
+    android:paddingEnd="@dimen/row_pad"
     android:paddingTop="12dp"
     android:paddingBottom="12dp">
 
@@ -20,19 +20,19 @@
         android:duplicateParentState="false" />
 
     <ImageView android:id="@+id/icon"
-        android:layout_width="64dp" android:layout_height="40dp"
-        android:layout_marginStart="16dp"
+        android:layout_width="@dimen/row_icon_w" android:layout_height="@dimen/row_icon_h"
+        android:layout_marginStart="@dimen/row_gap"
         android:scaleType="fitCenter" />
 
     <LinearLayout
         android:layout_width="0dp" android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:layout_marginStart="16dp"
+        android:layout_marginStart="@dimen/row_gap"
         android:orientation="vertical">
         <TextView android:id="@+id/name"
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:ellipsize="end" android:maxLines="1"
-            android:textColor="@color/text" android:textSize="18sp" />
+            android:textColor="@color/text" android:textSize="@dimen/row_name" />
         <TextView android:id="@+id/sub"
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:ellipsize="end" android:maxLines="1"
@@ -46,7 +46,7 @@
 
     <TextView android:id="@+id/badge"
         android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:layout_marginStart="14dp"
+        android:layout_marginStart="@dimen/row_gap"
         android:background="@drawable/badge_bg"
         android:paddingStart="10dp" android:paddingEnd="10dp"
         android:paddingTop="4dp" android:paddingBottom="4dp"

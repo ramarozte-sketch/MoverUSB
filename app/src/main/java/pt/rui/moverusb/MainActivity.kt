@@ -30,7 +30,6 @@ class MainActivity : Activity() {
     private data class UsbVolume(val id: String, val state: String, val uuid: String?)
 
     private val scope = MainScope()
-    private lateinit var adb: AdbHelper
     private lateinit var adapter: AppAdapter
 
     private lateinit var tvAdb: TextView
@@ -56,7 +55,6 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        adb = AdbHelper(applicationContext)
 
         tvAdb = findViewById(R.id.tvAdb)
         tvUsb = findViewById(R.id.tvUsb)
@@ -96,16 +94,24 @@ class MainActivity : Activity() {
         status("A carregar a lista de apps…")
         reloadApps()
 
-        if (prefs.getBoolean("adbAuthorized", false)) connectAdb(interactive = false)
-        else showHelp()
+        if (!prefs.getBoolean("adbAuthorized", false)) showHelp()
 
         btnConnect.requestFocus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (Adb.isConnected) {
+            updateStatusCard()
+        } else if (prefs.getBoolean("adbAuthorized", false) && !busy) {
+            connectAdb(interactive = false)
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         scope.cancel()
-        Thread { adb.close() }.start()
+        if (isFinishing) Thread { Adb.close() }.start()
     }
 
     // ---------- Lista ----------
@@ -150,7 +156,7 @@ class MainActivity : Activity() {
             allApps = withContext(Dispatchers.IO) { AppLoader.load(applicationContext) }
             render()
             if (!busy) status(
-                if (adb.isConnected) "Pronto. Selecione as apps e escolha \"Mover para a pen\"."
+                if (Adb.isConnected) "Pronto. Selecione as apps e escolha \"Mover para a pen\"."
                 else "Ligue o ADB para poder mover apps automaticamente."
             )
             after?.invoke()
@@ -170,11 +176,11 @@ class MainActivity : Activity() {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
-                    val host = adb.connect()
+                    val host = Adb.connect(applicationContext)
                     // Dá à própria app acesso às estatísticas de tamanho das apps
-                    adb.shell("appops set $packageName GET_USAGE_STATS allow")
+                    Adb.shell("appops set $packageName GET_USAGE_STATS allow")
                     // Permite mover qualquer app (mesmo as que não declaram suporte a armazenamento externo)
-                    adb.shell("settings put global force_allow_on_external 1")
+                    Adb.shell("settings put global force_allow_on_external 1")
                     Result.success(host)
                 } catch (e: Exception) {
                     Result.failure(e)
@@ -182,14 +188,17 @@ class MainActivity : Activity() {
             }
             busy = false
             btnConnect.isEnabled = true
-            result.onSuccess { host ->
+            result.onSuccess {
                 prefs.edit().putBoolean("adbAuthorized", true).apply()
-                btnConnect.text = "ADB ligado ✓ (religar)"
+                btnConnect.text = "ADB ligado ✓ (${Adb.mode})"
+                (getSystemService(android.app.NotificationManager::class.java)).cancel(42)
                 detectUsb()
             }.onFailure { e ->
                 updateStatusCard()
                 status("Não foi possível ligar ao ADB: ${e.message}")
-                if (interactive) showAdbHelp(e.message)
+                if (interactive) {
+                    if (e is NeedPairingException) showPairingHelp(e.message) else showAdbHelp(e.message)
+                }
             }
         }
     }
@@ -198,7 +207,7 @@ class MainActivity : Activity() {
         scope.launch {
             usb = withContext(Dispatchers.IO) {
                 try {
-                    adb.shell("sm list-volumes private").lines()
+                    Adb.shell("sm list-volumes private").lines()
                         .map { it.trim().split(Regex("\\s+")) }
                         .filter { it.size >= 3 && it[0].startsWith("private:") }
                         .map { UsbVolume(it[0], it[1], it[2].takeIf { u -> u != "null" }) }
@@ -212,15 +221,15 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatusCard() {
-        tvAdb.text = if (adb.isConnected) "● ADB: ligado (${adb.host})" else "● ADB: desligado"
-        tvAdb.setTextColor(getColor(if (adb.isConnected) R.color.ok else R.color.bad))
+        tvAdb.text = if (Adb.isConnected) "● ADB: ligado (${Adb.host})" else "● ADB: desligado"
+        tvAdb.setTextColor(getColor(if (Adb.isConnected) R.color.ok else R.color.bad))
 
         val st = StatFs(Environment.getDataDirectory().path)
         tvInternal.text = "Memória interna: ${formatSize(st.availableBytes)} livres de ${formatSize(st.totalBytes)}"
 
         val u = usb
         when {
-            !adb.isConnected -> {
+            !Adb.isConnected -> {
                 tvUsb.text = "● Pen USB: ligue o ADB para detetar"
                 tvUsb.setTextColor(getColor(R.color.muted))
             }
@@ -229,7 +238,7 @@ class MainActivity : Activity() {
                 tvUsb.setTextColor(getColor(R.color.warn))
             }
             u.state != "mounted" || u.uuid == null -> {
-                tvUsb.text = "● Pen USB: ${u.state} (está ligada à TV?)"
+                tvUsb.text = "● Pen USB: ${u.state} (está ligada?)"
                 tvUsb.setTextColor(getColor(R.color.bad))
             }
             else -> {
@@ -237,7 +246,7 @@ class MainActivity : Activity() {
                 tvUsb.setTextColor(getColor(R.color.ok))
                 scope.launch {
                     val df = withContext(Dispatchers.IO) {
-                        try { parseDf(adb.shell("df -k /mnt/expand/${u.uuid}")) } catch (_: Exception) { null }
+                        try { parseDf(Adb.shell("df -k /mnt/expand/${u.uuid}")) } catch (_: Exception) { null }
                     }
                     if (df != null) tvUsb.text = "● Pen USB: ${formatSize(df.second)} livres de ${formatSize(df.first)}"
                 }
@@ -262,7 +271,7 @@ class MainActivity : Activity() {
         val targets = allApps.filter { it.pkg in selected && it.onUsb != toUsb }
         if (targets.isEmpty()) return
 
-        if (!adb.isConnected) {
+        if (!Adb.isConnected) {
             AlertDialog.Builder(this)
                 .setTitle("ADB desligado")
                 .setMessage(
@@ -294,7 +303,7 @@ class MainActivity : Activity() {
             targets.forEachIndexed { i, app ->
                 status("A mover ${app.label} (${i + 1}/${targets.size}, ${formatSize(app.sizeBytes)})… não desligue a pen.")
                 val out = withContext(Dispatchers.IO) {
-                    try { adb.shell("pm move-package ${app.pkg} $dest") } catch (e: Exception) { "Erro: ${e.message}" }
+                    try { Adb.shell("pm move-package ${app.pkg} $dest") } catch (e: Exception) { "Erro: ${e.message}" }
                 }
                 if (out.contains("Success")) ok.add(app.label)
                 else fail.add("${app.label}: ${explain(out)}")
@@ -355,7 +364,7 @@ class MainActivity : Activity() {
 
     private fun prepareUsb() {
         if (busy) return
-        if (!adb.isConnected) {
+        if (!Adb.isConnected) {
             AlertDialog.Builder(this)
                 .setTitle("Preparar pen USB")
                 .setMessage(
@@ -386,18 +395,18 @@ class MainActivity : Activity() {
         scope.launch {
             val disks = withContext(Dispatchers.IO) {
                 fun list() = try {
-                    adb.shell("sm list-disks adoptable").lines().map { it.trim() }.filter { it.startsWith("disk:") }
+                    Adb.shell("sm list-disks adoptable").lines().map { it.trim() }.filter { it.startsWith("disk:") }
                 } catch (_: Exception) { emptyList() }
                 var d = list()
                 if (d.isEmpty()) {
-                    try { adb.shell("sm set-force-adoptable on") } catch (_: Exception) { }
+                    try { Adb.shell("sm set-force-adoptable on") } catch (_: Exception) { }
                     d = list()
                 }
                 d
             }
             busy = false
             if (disks.isEmpty()) {
-                status("Não encontrei nenhuma pen USB compatível. Confirme que está ligada à TV.")
+                status("Não encontrei nenhuma pen USB ou cartão SD compatível. Confirme que está ligado ao aparelho.")
                 return@launch
             }
             val disk = disks.first()
@@ -420,7 +429,7 @@ class MainActivity : Activity() {
         status("A formatar a pen… pode demorar alguns minutos. Não a desligue.")
         scope.launch {
             val out = withContext(Dispatchers.IO) {
-                try { adb.shell("sm partition $disk private") } catch (e: Exception) { "Erro: ${e.message}" }
+                try { Adb.shell("sm partition $disk private") } catch (e: Exception) { "Erro: ${e.message}" }
             }
             busy = false
             if (out.isNotBlank() && ("Error" in out || "Erro" in out || "Exception" in out)) {
@@ -434,23 +443,119 @@ class MainActivity : Activity() {
 
     // ---------- Ajuda ----------
 
+    private val isTv: Boolean by lazy {
+        packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+    }
+
     private fun showHelp() {
+        val steps = if (isTv)
+            "1. Definições › Preferências do dispositivo › Acerca de › carregue 7 vezes em \"Compilação\" " +
+                "para ativar as Opções de programador.\n\n" +
+                "2. Opções de programador › ative \"Depuração USB\".\n\n" +
+                "3. Aqui, carregue em \"Ligar ao ADB\" e aceite o pedido marcando \"Permitir sempre\".\n\n"
+        else
+            "1. Definições › Acerca do telefone › Informações do software › toque 7 vezes em \"Número de compilação\".\n\n" +
+                "2. Opções de programador › ative \"Depuração sem fios\" (com Wi-Fi ligado).\n\n" +
+                "3. Aqui, toque em \"Ligar ao ADB\" e siga os passos de emparelhamento (só é preciso uma vez).\n\n"
         AlertDialog.Builder(this)
             .setTitle("Como funciona")
             .setMessage(
-                "O Android não deixa uma app normal mover outras apps. Esta app liga-se ao ADB da própria TV " +
-                    "(sem PC) para o fazer.\n\n" +
-                    "1. Definições › Preferências do dispositivo › Acerca de › carregue 7 vezes em \"Compilação\" " +
-                    "para ativar as Opções de programador.\n\n" +
-                    "2. Definições › Preferências do dispositivo › Opções de programador › ative \"Depuração USB\".\n\n" +
-                    "3. Aqui, carregue em \"Ligar ao ADB da TV\" e aceite o pedido marcando \"Permitir sempre\".\n\n" +
-                    "4. Ligue a pen USB e use \"Preparar pen USB\" (apaga a pen).\n\n" +
-                    "5. Selecione as apps maiores e carregue em \"Mover para a pen\".\n\n" +
-                    "Dicas: deixe na memória interna o launcher, o teclado e apps com widgets ou que arrancam com a TV. " +
+                "O Android não deixa uma app normal mover outras apps. Esta app liga-se ao ADB do próprio aparelho " +
+                    "(sem PC) para o fazer.\n\n" + steps +
+                    "4. Ligue a pen USB (ou cartão SD) e use \"Preparar pen USB\" (apaga a pen).\n\n" +
+                    "5. Selecione as apps maiores e escolha \"Mover para a pen\".\n\n" +
+                    "Dicas: deixe na memória interna o launcher, o teclado e apps com widgets ou que arrancam sozinhas. " +
                     "A pen tem de ficar sempre ligada."
             )
             .setPositiveButton("Percebi", null)
             .show()
+    }
+
+    private fun showPairingHelp(msg: String?) {
+        AlertDialog.Builder(this)
+            .setTitle("Emparelhar (Depuração sem fios)")
+            .setMessage(
+                "${msg ?: ""}\n\n" +
+                    "1. Toque em \"Abrir Opções\". Vai aparecer uma notificação desta app.\n\n" +
+                    "2. Em Opções de programador › \"Depuração sem fios\" (ative-a) › " +
+                    "\"Emparelhar dispositivo com código de sincronização\".\n\n" +
+                    "3. Sem fechar essa janela, puxe a barra de notificações e, na notificação \"Mover para USB\", " +
+                    "toque em \"Escrever código\" e escreva os 6 dígitos.\n\n" +
+                    "4. Volte aqui e toque em \"Ligar ao ADB\".\n\n" +
+                    "Em tablets/TV com ecrã dividido pode usar \"Tenho o código\"."
+            )
+            .setPositiveButton("Abrir Opções") { _, _ -> startPairingFlow() }
+            .setNeutralButton("Tenho o código") { _, _ -> enterCodeDialog() }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun startPairingFlow() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+            return
+        }
+        PairingReceiver.notify(
+            this, "Código de emparelhamento",
+            "Abra \"Emparelhar dispositivo com código de sincronização\" e escreva aqui o código de 6 dígitos.",
+            input = true
+        )
+        try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+        catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 7) {
+            if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) startPairingFlow()
+            else enterCodeDialog()
+        }
+    }
+
+    private fun enterCodeDialog() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val code = android.widget.EditText(this).apply {
+            hint = "Código (6 dígitos)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        val port = android.widget.EditText(this).apply {
+            hint = "Porta (opcional, ex.: 37099)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        box.addView(code); box.addView(port)
+        AlertDialog.Builder(this)
+            .setTitle("Código de emparelhamento")
+            .setMessage("Veja o código e o IP:porta em \"Emparelhar dispositivo com código de sincronização\". A porta só é precisa se a deteção automática falhar.")
+            .setView(box)
+            .setPositiveButton("Emparelhar") { _, _ -> doPair(code.text.toString(), port.text.toString().toIntOrNull()) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun doPair(code: String, port: Int?) {
+        if (busy) return
+        busy = true
+        status("A emparelhar…")
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                try { Adb.pair(applicationContext, code, port); null } catch (e: Exception) { e.message ?: "erro" }
+            }
+            busy = false
+            if (r == null) {
+                prefs.edit().putBoolean("adbAuthorized", true).apply()
+                status("Emparelhado ✓ A ligar…")
+                connectAdb(interactive = true)
+            } else {
+                status(r)
+                showPairingHelp(r)
+            }
+        }
     }
 
     private fun showAdbHelp(msg: String?) {
@@ -458,7 +563,7 @@ class MainActivity : Activity() {
             .setTitle("Não consegui ligar ao ADB")
             .setMessage(
                 "${msg ?: ""}\n\n" +
-                    "• Confirme que a \"Depuração USB\" está ativa nas Opções de programador.\n" +
+                    "• Confirme que a \"Depuração USB\" (TV) ou a \"Depuração sem fios\" (telemóvel) está ativa.\n" +
                     "• Se a TV perguntou \"Permitir depuração?\", escolha OK com \"Permitir sempre\".\n" +
                     "• Se recusou por engano, desative e volte a ativar a Depuração USB e tente de novo.\n" +
                     "• A TV tem de estar ligada à rede (Wi-Fi ou cabo)."
